@@ -193,6 +193,51 @@ namespace Asset {
         return mPixels;
     }
 
+    bool Asset::UTexture2D::ReadRedChannel(Core::TArray<float>& Samples) const {
+        DirectX::Image Image{};
+        DirectX::ScratchImage DDS{};
+        DirectX::ScratchImage Decoded{};
+
+        if (mFormat == Asset::ETextureFormat::BC7) {
+            if (mDDSData.empty() || FAILED(DirectX::LoadFromDDSMemory(mDDSData.data(), mDDSData.size(), DirectX::DDS_FLAGS_NONE, nullptr, DDS))) {
+                return false;
+            }
+
+            const DirectX::Image* Base{DDS.GetImage(0, 0, 0)};
+            if (Base == nullptr) {
+                return false;
+            }
+
+            DirectX::Image Compressed{*Base};
+            Compressed.format = DirectX::MakeLinear(Compressed.format);
+            if (FAILED(DirectX::Decompress(Compressed, DXGI_FORMAT_R8G8B8A8_UNORM, Decoded))) {
+                return false;
+            }
+
+            Image = *Decoded.GetImage(0, 0, 0);
+        } else {
+            const std::size_t RowPitch{static_cast<std::size_t>(mSizeX) * GetBytesPerPixel(mFormat)};
+            const std::size_t SlicePitch{RowPitch * mSizeY};
+            if (SlicePitch == 0 || mPixels.size() != SlicePitch || IsDepthFormat(mFormat)) {
+                return false;
+            }
+
+            Image = {mSizeX, mSizeY, GetResourceFormat(mFormat, false), RowPitch, SlicePitch, const_cast<Uint8*>(mPixels.data())};
+        }
+
+        Core::TArray<float> Red(Image.width * Image.height);
+        if (FAILED(DirectX::EvaluateImage(Image, [&Red](const DirectX::XMVECTOR* Pixels, std::size_t Width, std::size_t Y) {
+                for (std::size_t X{}; X < Width; ++X) {
+                    Red[Y * Width + X] = DirectX::XMVectorGetX(Pixels[X]);
+                }
+            }))) {
+            return false;
+        }
+
+        Samples = std::move(Red);
+        return true;
+    }
+
     /**
      * @brief 텍스처를 sRGB 색 공간으로 해석하는지 반환합니다.
      */

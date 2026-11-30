@@ -106,6 +106,9 @@ namespace Renderer {
         }
 
         if (mInstanced) {
+            const bool Landscape{std::ranges::any_of(Description.mMacros, [](const RenderCore::FShaderMacro& Macro) {
+                return Macro.mName == "MACAW_LANDSCAPE";
+            })};
             for (UINT Row{}; Row < 4; ++Row) {
                 Elements.push_back({"INSTANCE_WORLD", Row, DXGI_FORMAT_R32G32B32A32_FLOAT, 4, static_cast<UINT>(offsetof(Renderer::FObjectConstants, mWorld)) + Row * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1});
 
@@ -114,9 +117,11 @@ namespace Renderer {
                 }
             }
 
-            if (!DepthOnly) {
+            if (!DepthOnly || Landscape) {
                 Elements.push_back({"INSTANCE_UV", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 4, static_cast<UINT>(offsetof(Renderer::FObjectConstants, mUVTransform)), D3D11_INPUT_PER_INSTANCE_DATA, 1});
+            }
 
+            if (!DepthOnly) {
                 const bool ParticleColor{std::ranges::any_of(Description.mMacros, [](const RenderCore::FShaderMacro& Macro) {
                     return Macro.mName == "MACAW_PARTICLE_COLOR";
                 })};

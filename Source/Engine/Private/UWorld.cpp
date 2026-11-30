@@ -10,6 +10,7 @@
 #include "Asset/FAssetManager.h"
 #include "Core/FilePath.h"
 #include "Engine/Component/UHeightFogComponent.h"
+#include "Engine/Component/ULandscapeComponent.h"
 #include "Engine/Component/USkyAtmosphereComponent.h"
 #include "Engine/Component/USkyDomeComponent.h"
 #include "Engine/Component/UDecalComponent.h"
@@ -111,6 +112,10 @@ namespace Engine {
 
                     if (auto* Sprite{CoreUObject::Cast<Engine::UBillboardComponent>(Component.get())}) {
                         Sprite->ResolveTexture();
+                    }
+
+                    if (auto* Landscape{CoreUObject::Cast<Engine::ULandscapeComponent>(Component.get())}) {
+                        Landscape->ResolveHeightMap();
                     }
 
                     if (auto* Decal{CoreUObject::Cast<Engine::UDecalComponent>(Component.get())}) {
@@ -444,6 +449,10 @@ namespace Engine {
 
                     if (auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())}) {
                         Primitive->MarkRenderStateDirty();
+                    }
+
+                    if (auto* Landscape{CoreUObject::Cast<Engine::ULandscapeComponent>(Component.get())}) {
+                        Landscape->SynchronizeTerrain();
                     }
                 }
             }

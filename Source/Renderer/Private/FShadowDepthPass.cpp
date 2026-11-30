@@ -76,7 +76,8 @@ namespace Renderer {
      */
     void Renderer::FShadowDepthPass::AddCommands(const Renderer::FScenePrimitive& Primitive, Asset::UStaticMesh& Mesh, const Engine::FSceneViewFamily&, Core::TArray<Renderer::FMeshDrawCommand>& Commands, const Engine::FParticleMeshBatch*) {
         const bool Skinned{Primitive.mProxy.mSkeletalMesh != nullptr};
-        Renderer::FMaterialPipeline* SurfacePipeline{Skinned ? mRenderer->GetDepthPipeline(true) : mPipeline};
+        const bool Landscape{Primitive.mProxy.mLandscape.has_value()};
+        Renderer::FMaterialPipeline* SurfacePipeline{Skinned || Landscape ? mRenderer->GetDepthPipeline(Skinned, false, Landscape) : mPipeline};
 
         if (SurfacePipeline == nullptr) {
             return;

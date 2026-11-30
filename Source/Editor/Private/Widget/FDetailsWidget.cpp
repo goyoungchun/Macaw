@@ -13,6 +13,7 @@
 #include "Editor/FGizmoCore.h"
 #include "Engine/AActor.h"
 #include "Engine/Component/UActorComponent.h"
+#include "Engine/Component/ULandscapeComponent.h"
 #include "Engine/Component/ULuaScriptComponent.h"
 #include "Engine/Component/USceneComponent.h"
 #include "Engine/Component/UMeshComponent.h"
@@ -118,7 +119,7 @@ namespace Editor {
             for (Index_t Index{}; Index < Name.size(); ++Index) {
                 const auto Character{static_cast<unsigned char>(Name[Index])};
 
-                if (Index > 0 && std::isupper(Character) && (std::islower(static_cast<unsigned char>(Name[Index - 1])) || (Index + 1 < Name.size() && std::islower(static_cast<unsigned char>(Name[Index + 1]))))) {
+                if (Index > 0 && Name[Index - 1] != ' ' && std::isupper(Character) && (std::islower(static_cast<unsigned char>(Name[Index - 1])) || (Index + 1 < Name.size() && std::islower(static_cast<unsigned char>(Name[Index + 1]))))) {
                     Label.push_back(' ');
                 }
 
@@ -952,11 +953,11 @@ namespace Editor {
 
         Core::TArray<const CoreUObject::UClass*> Classes{};
         Core::TArray<FDetailRow>& Rows{Layout.mRows};
-        Core::TArray<CoreUObject::TObjectRef<CoreUObject::UObject>> Roots{};
-
         const bool TransformMatches{MatchesSearch("Transform", "Location") || MatchesSearch("Transform", "Rotation") || MatchesSearch("Transform", "Scale")};
 
-        if (TransformMatches && CommonClass->IsChildOf(Engine::AActor::StaticClass())) {
+        if (CommonClass->IsChildOf(Engine::AActor::StaticClass())) {
+            Core::TArray<CoreUObject::TObjectRef<CoreUObject::UObject>> Roots{};
+
             for (const CoreUObject::TObjectRef<CoreUObject::UObject> Handle : Targets) {
                 const auto* Actor{CoreUObject::Cast<Engine::AActor>(Context->ResolveObject(Handle))};
 
@@ -966,8 +967,23 @@ namespace Editor {
             }
 
             if (Roots.size() == Targets.size()) {
-                const auto* Property{Engine::USceneComponent::StaticClass()->FindClassProperty("Transform")};
-                Rows.push_back({Property, std::move(Roots), "Transform", "Transform"});
+                if (TransformMatches) {
+                    const auto* Property{Engine::USceneComponent::StaticClass()->FindClassProperty("Transform")};
+                    Rows.push_back({Property, Roots, "Transform", "Transform"});
+                }
+
+                // 액터를 선택했을 때도 루트 Landscape의 설정을 직접 편집할 수 있게 표시합니다.
+                const auto* LandscapeClass{Engine::ULandscapeComponent::StaticClass()};
+                if (std::all_of(Roots.begin(), Roots.end(), [LandscapeClass](auto Root) { return Root.Get()->IsA(LandscapeClass); })) {
+                    for (const auto* Property : LandscapeClass->GetProperties()) {
+                        const std::string_view Category{DetailCategory(LandscapeClass, Property)};
+                        const Core::FString Label{PropertyLabel(Property)};
+
+                        if (IsVisibleProperty(Property) && MatchesSearch(Category, Label, Property->GetName())) {
+                            Rows.push_back({Property, Roots, Category, Label});
+                        }
+                    }
+                }
             }
         }
 

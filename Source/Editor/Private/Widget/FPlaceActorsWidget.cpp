@@ -126,6 +126,12 @@ namespace Editor {
                 continue;
             }
 
+            if (Name == "ALandscapeActor") {
+                DrawEntry(Name, "Landscape", "LandscapeComponent", Editor::EPlaceActorIcon::None);
+
+                continue;
+            }
+
             if (SkyDome) {
                 DrawEntry(Name, "Sky Dome", "SkyDomeComponent", Editor::EPlaceActorIcon::None);
 

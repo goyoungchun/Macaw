@@ -8,6 +8,7 @@
 #include "Editor/FEditorViewportClient.h"
 #include "Engine/Component/UCameraComponent.h"
 #include "Engine/Component/UHeightFogComponent.h"
+#include "Engine/Component/ULandscapeComponent.h"
 #include "Engine/Component/UWindSourceComponent.h"
 #include "Engine/Component/UDecalComponent.h"
 #include "Engine/Component/ULightComponentBase.h"
@@ -419,19 +420,19 @@ namespace Editor {
         bool HasBounds{};
 
         for (const auto& Component : Actor->GetComponents()) {
-            const auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
+            const auto ComponentBounds{CalcComponentBounds(Component.get(), View)};
 
-            if (Primitive == nullptr) {
+            if (!ComponentBounds.has_value()) {
                 continue;
             }
 
-            const FBox ComponentBounds{CalcComponentBounds(Primitive, View)};
+            const FBox& Box{*ComponentBounds};
 
-            if (!ComponentBounds.mMinimum.IsFinite() || !ComponentBounds.mMaximum.IsFinite() || ComponentBounds.mMinimum.x > ComponentBounds.mMaximum.x || ComponentBounds.mMinimum.y > ComponentBounds.mMaximum.y || ComponentBounds.mMinimum.z > ComponentBounds.mMaximum.z) {
+            if (!Box.mMinimum.IsFinite() || !Box.mMaximum.IsFinite() || Box.mMinimum.x > Box.mMaximum.x || Box.mMinimum.y > Box.mMaximum.y || Box.mMinimum.z > Box.mMaximum.z) {
                 continue;
             }
 
-            Bounds = HasBounds ? FBox{Bounds.mMinimum.Min(ComponentBounds.mMinimum), Bounds.mMaximum.Max(ComponentBounds.mMaximum)} : ComponentBounds;
+            Bounds = HasBounds ? FBox{Bounds.mMinimum.Min(Box.mMinimum), Bounds.mMaximum.Max(Box.mMaximum)} : Box;
             HasBounds = true;
         }
 
@@ -575,21 +576,22 @@ namespace Editor {
                     bool HasBounds{};
 
                     for (const auto& Component : Actor->GetComponents()) {
-                        auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
-
-                        if (Primitive == nullptr || (SelectedSceneComponent != nullptr && Primitive != SelectedSceneComponent)) {
+                        if (SelectedSceneComponent != nullptr && Component.get() != SelectedSceneComponent) {
                             continue;
                         }
 
-                        const FBox Bounds{CalcComponentBounds(Primitive, View)};
+                        const auto Bounds{CalcComponentBounds(Component.get(), View)};
+                        if (!Bounds.has_value()) {
+                            continue;
+                        }
 
                         if (!HasBounds) {
-                            Minimum = Bounds.mMinimum;
-                            Maximum = Bounds.mMaximum;
+                            Minimum = Bounds->mMinimum;
+                            Maximum = Bounds->mMaximum;
                             HasBounds = true;
                         } else {
-                            Minimum = {std::min(Minimum.x, Bounds.mMinimum.x), std::min(Minimum.y, Bounds.mMinimum.y), std::min(Minimum.z, Bounds.mMinimum.z)};
-                            Maximum = {std::max(Maximum.x, Bounds.mMaximum.x), std::max(Maximum.y, Bounds.mMaximum.y), std::max(Maximum.z, Bounds.mMaximum.z)};
+                            Minimum = Minimum.Min(Bounds->mMinimum);
+                            Maximum = Maximum.Max(Bounds->mMaximum);
                         }
                     }
 
@@ -607,10 +609,11 @@ namespace Editor {
                 for (const auto& Component : Actor->GetComponents()) {
                     auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
 
-                    if (Primitive != nullptr && Primitive->ShouldCreateRenderState() && (mShowFlags.mBounds || Highlight)) {
+                    const auto* Landscape{CoreUObject::Cast<Engine::ULandscapeComponent>(Component.get())};
+                    if ((mShowFlags.mBounds || Highlight) && (Landscape != nullptr || (Primitive != nullptr && Primitive->ShouldCreateRenderState()))) {
                         const bool DepthTest{!Highlight || CoreUObject::Cast<Engine::UBillboardComponent>(Primitive) != nullptr || CoreUObject::Cast<Engine::UBillboardTextComponent>(Primitive) != nullptr};
 
-                        mDrawInterface.DrawBox(CalcComponentBounds(Primitive, View), Highlight ? FVector{1.0f, 0.65f, 0.15f} : FVector{0.25f, 0.8f, 0.95f}, DepthTest, mLineThickness);
+                        mDrawInterface.DrawBox(*CalcComponentBounds(Component.get(), View), Highlight ? FVector{1.0f, 0.65f, 0.15f} : FVector{0.25f, 0.8f, 0.95f}, DepthTest, mLineThickness);
                     }
 
                     const auto* Shape{CoreUObject::Cast<Engine::UShapeComponent>(Component.get())};
@@ -631,6 +634,10 @@ namespace Editor {
 
                     if (const auto* Wind{CoreUObject::Cast<Engine::UWindSourceComponent>(Component.get())}; Wind != nullptr) {
                         Wind->DrawVisualization(mDrawInterface, Highlight);
+                    }
+
+                    if (Landscape != nullptr) {
+                        Landscape->DrawVisualization(mDrawInterface);
                     }
 
                     if (auto* Fog{CoreUObject::Cast<Engine::UHeightFogComponent>(Component.get())}; Fog != nullptr && Highlight) {
@@ -1187,11 +1194,23 @@ namespace Editor {
                     }
                 }
 
+                if (!mShowFlags.mPrimitives || Actor->IsPendingDestroy()) {
+                    continue;
+                }
+
+                if (auto* Landscape{CoreUObject::Cast<Engine::ULandscapeComponent>(Component.get())}) {
+                    if (Landscape->Raycast(Ray, Closest)) {
+                        Result = {Engine::EHitProxyType::Object, CoreUObject::MakeObjectRef(Landscape)};
+                    }
+
+                    continue;
+                }
+
                 auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
                 auto* Sprite{CoreUObject::Cast<Engine::UBillboardComponent>(Component.get())};
                 auto* Text{CoreUObject::Cast<Engine::UBillboardTextComponent>(Component.get())};
 
-                if (!mShowFlags.mPrimitives || Actor->IsPendingDestroy() || Primitive == nullptr || !Primitive->ShouldCreateRenderState()) {
+                if (Primitive == nullptr || !Primitive->ShouldCreateRenderState()) {
                     continue;
                 }
 
@@ -1244,9 +1263,18 @@ namespace Editor {
     }
 
     /**
-     * @brief 텍스트·Billboard의 뷰 정렬을 반영한 월드 AABB를 계산합니다.
+     * @brief Landscape, 메시와 뷰에 정렬되는 컴포넌트의 월드 AABB를 계산합니다.
      */
-    FBox Editor::FEditorViewportClient::CalcComponentBounds(const Engine::UPrimitiveComponent* Component, const Engine::FSceneView& View) const {
+    std::optional<FBox> Editor::FEditorViewportClient::CalcComponentBounds(const Engine::UActorComponent* Object, const Engine::FSceneView& View) const {
+        if (const auto* Landscape{CoreUObject::Cast<Engine::ULandscapeComponent>(Object)}) {
+            return Landscape->GetWorldBounds();
+        }
+
+        const auto* Component{CoreUObject::Cast<Engine::UPrimitiveComponent>(Object)};
+        if (Component == nullptr) {
+            return std::nullopt;
+        }
+
         if (auto* Sprite{CoreUObject::Cast<Engine::UBillboardComponent>(Component)}) {
             const Engine::FPrimitiveSceneProxy Proxy{Sprite->CreateSceneProxy()};
 
@@ -1271,7 +1299,7 @@ namespace Editor {
         const float HalfHeight{(Maximum.y - Minimum.y) * 0.5f * HeightScale};
         const FVector Extent{std::abs(Right.x) * HalfWidth + std::abs(Up.x) * HalfHeight, std::abs(Right.y) * HalfWidth + std::abs(Up.y) * HalfHeight, std::abs(Right.z) * HalfWidth + std::abs(Up.z) * HalfHeight};
 
-        return {Center - Extent, Center + Extent};
+        return FBox{Center - Extent, Center + Extent};
     }
 
     /**

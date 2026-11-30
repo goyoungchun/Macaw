@@ -45,6 +45,7 @@ namespace Renderer {
      */
     void Renderer::FOpaqueMeshPass::AddCommands(const Renderer::FScenePrimitive& Primitive, Asset::UStaticMesh& Mesh, const Engine::FSceneViewFamily& Family, Core::TArray<Renderer::FMeshDrawCommand>& Commands, const Engine::FParticleMeshBatch* ParticleBatch) {
         const bool Skinned{ParticleBatch == nullptr && Primitive.mProxy.mSkeletalMesh != nullptr};
+        const bool Landscape{ParticleBatch == nullptr && Primitive.mProxy.mLandscape.has_value()};
         const bool ReceiveShadows{Family.mShowFlags.mShadows && (ParticleBatch != nullptr || Primitive.mProxy.mReceiveShadow)};
 
         const auto& SubMeshes{Mesh.GetMeshData().GetSubMeshes()};
@@ -64,12 +65,12 @@ namespace Renderer {
             // 천 섹션은 정점을 입자 위치로 옮기는 천 변형 셰이더로 그립니다.
             const Index_t ClothAssetIndex{GetClothAssetIndex(Primitive, SubMeshIndex)};
             const bool Cloth{ClothAssetIndex != InvalidIndex};
-            Renderer::FMaterialPipeline* Pipeline{mRenderer->GetMaterialPipeline(*Material, Family.mViewMode, Skinned, ReceiveShadows, Cloth, ParticleBatch != nullptr)};
+            Renderer::FMaterialPipeline* Pipeline{mRenderer->GetMaterialPipeline(*Material, Family.mViewMode, Skinned, ReceiveShadows, Cloth, ParticleBatch != nullptr, Landscape)};
 
             if (Pipeline == nullptr) {
                 // 실패한 스킨 셰이더를 정적 파이프라인으로 대신 그리면 바인드 포즈가 노출됩니다.
                 Material = mDefaultMaterial;
-                Pipeline = mRenderer->GetMaterialPipeline(*Material, Family.mViewMode, Skinned, ReceiveShadows, Cloth, ParticleBatch != nullptr);
+                Pipeline = mRenderer->GetMaterialPipeline(*Material, Family.mViewMode, Skinned, ReceiveShadows, Cloth, ParticleBatch != nullptr, Landscape);
             }
 
             if (Pipeline != nullptr) {

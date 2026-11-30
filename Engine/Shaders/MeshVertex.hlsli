@@ -1,5 +1,9 @@
 #include "LightingCommon.hlsli"
 
+#ifdef MACAW_LANDSCAPE
+#include "LandscapeHeight.hlsli"
+#endif
+
 /**
  * @brief 메시 객체의 월드·역월드 행렬과 UV 상수입니다.
  */
@@ -138,11 +142,21 @@ FPixelInput BuildPixelInput(FMeshVertexInput Input) {
     float4 ObjectUV = {UVTransform};
 #endif
 
+#ifdef MACAW_LANDSCAPE
+    const int2 GridPoint = LandscapeGridPoint(Input.mPosition.xy, ObjectUV);
+    const int2 LastTexel = LandscapeLastTexel();
+    Input.mPosition = float3(float2(GridPoint) * LandscapeCellSize, SampleLandscapeHeight(GridPoint, ObjectUV.xy, LastTexel));
+    Input.mNormal = LandscapeNormal(GridPoint, Input.mPosition.z, ObjectUV.xy, LastTexel);
+    Input.mTangent = float4(normalize(float3(Input.mNormal.z, 0.0f, -Input.mNormal.x)), 1.0f);
+    Output.mUV = float2(GridPoint) * ObjectUV.xy;
+#else
+    Output.mUV = Input.mUV * ObjectUV.xy + ObjectUV.zw;
+#endif
+
     Output.mWorldPosition = mul(float4(Input.mPosition, 1.0f), ObjectWorld).xyz;
     Output.mPosition = mul(float4(Output.mWorldPosition, 1.0f), ViewProjection);
     Output.mNormal = SafeNormal(mul(Input.mNormal, transpose((float3x3)ObjectInverse)));
     Output.mTangent = float4(SafeNormal(mul(Input.mTangent.xyz, (float3x3)ObjectWorld)), Input.mTangent.w * (determinant((float3x3)ObjectWorld) < 0.0f ? -1.0f : 1.0f));
-    Output.mUV = Input.mUV * ObjectUV.xy + ObjectUV.zw;
     Output.mColor = Input.mColor;
 
 #if defined(MacawInstanced) && defined(MACAW_PARTICLE_COLOR)

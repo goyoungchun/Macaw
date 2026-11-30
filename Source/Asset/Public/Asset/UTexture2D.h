@@ -133,6 +133,9 @@ namespace Asset {
          */
         const Core::TArray<Uint8>& GetPixels() const;
 
+        /** @brief CPU 기본 밉의 R 채널을 색 공간 변환 없이 행 우선으로 읽습니다. */
+        bool ReadRedChannel(Core::TArray<float>& Samples) const;
+
         /**
          * @brief 텍스처를 sRGB 색 공간으로 해석하는지 반환합니다.
          * @return 검사 조건을 만족하면 true, 그렇지 않으면 false입니다.

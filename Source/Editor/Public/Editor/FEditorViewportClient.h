@@ -15,17 +15,18 @@
 #include "Engine/EViewMode.h"
 #include "Engine/FEngineShowFlags.h"
 #include "Engine/FEditorCameraState.h"
+#include "Core/Math/FBox.h"
 #include "Core/Types.h"
 
 #include <filesystem>
+#include <optional>
 
 namespace Engine {
     class AActor;
+    class UActorComponent;
     class UCameraComponent;
     class UPrimitiveComponent;
 }
-
-struct FBox;
 
 namespace Editor {
 
@@ -405,7 +406,7 @@ namespace Editor {
          * @param[in] View 카메라 행렬과 뷰포트 크기입니다.
          * @return 계산하거나 조회한 값입니다.
          */
-        FBox CalcComponentBounds(const Engine::UPrimitiveComponent* Component, const Engine::FSceneView& View) const;
+        std::optional<FBox> CalcComponentBounds(const Engine::UActorComponent* Component, const Engine::FSceneView& View) const;
 
         /**
          * @brief 컴포넌트 경계 상자의 여덟 월드 모서리를 계산합니다.

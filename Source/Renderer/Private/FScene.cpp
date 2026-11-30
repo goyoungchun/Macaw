@@ -187,6 +187,11 @@ namespace Renderer {
             return;
         }
 
+        if (Proxy.mLandscape && (Proxy.mLandscape->mHeightMap == nullptr || !Proxy.mLandscape->mHeightMap->CreateResources(mDevice))) {
+            Core::ErrorHandler::Report("Landscape", "Cannot create the terrain height texture", Core::ErrorHandler::EErrorLevel::Error);
+            return;
+        }
+
         const auto Position{mIndices.find(Proxy.mId)};
 
         bool CasterChanged{IsShadowCaster(Proxy)};

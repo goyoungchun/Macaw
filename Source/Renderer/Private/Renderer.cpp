@@ -224,6 +224,7 @@ namespace Renderer {
         mAdditiveBlend.Reset();
         mViewBuffer.Reset();
         mLineViewBuffer.Reset();
+        mLandscapeBuffer.Reset();
         mLineBuffer.Reset();
         mMeshInstanceBuffer.Reset();
 
@@ -1082,7 +1083,7 @@ namespace Renderer {
             Core::ErrorHandler::Fatal("Renderer", "View buffer allocation failed");
         }
 
-        if (!mLineViewBuffer.Create(mDevice.Get(), BufferError)) {
+        if (!mLineViewBuffer.Create(mDevice.Get(), BufferError) || !mLandscapeBuffer.Create(mDevice.Get(), BufferError)) {
             return false;
         }
 
@@ -1308,9 +1309,10 @@ namespace Renderer {
     /**
      * @brief 머티리얼별 GPU 파이프라인을 반환합니다.
      */
-    Renderer::FMaterialPipeline* Renderer::FRenderer::GetMaterialPipeline(const Asset::UMaterial& Material, Engine::EViewMode Mode, bool Skinned, bool ReceiveShadows, bool Cloth, bool ParticleMesh) {
+    Renderer::FMaterialPipeline* Renderer::FRenderer::GetMaterialPipeline(const Asset::UMaterial& Material, Engine::EViewMode Mode, bool Skinned, bool ReceiveShadows, bool Cloth, bool ParticleMesh, bool Landscape) {
         Cloth = Cloth && Skinned;
         ParticleMesh = ParticleMesh && !Skinned;
+        Landscape = Landscape && !Skinned && !ParticleMesh;
 
         if (Engine::IsBufferVisualization(Mode) && Mode != Engine::EViewMode::WorldNormal && Mode != Engine::EViewMode::SceneDepth) {
             Mode = Engine::EViewMode::Lit_Phong;
@@ -1336,7 +1338,7 @@ namespace Renderer {
         const Renderer::EMeshPass Pass{Translucent ? Renderer::EMeshPass::TranslucencyMeshPass : Renderer::EMeshPass::OpaqueMeshPass};
         const bool Instanced{!Skinned};
         const auto ShaderHandle{Shader->GetHandle()};
-        const Core::FString Key{Shader->GetGuid().ToString() + "|" + std::to_string(ShaderHandle.mIndex) + ":" + std::to_string(ShaderHandle.mGeneration) + "|" + ShaderPath + "|" + Shader->GetEntryPoint() + (Shader->WritesGBuffer() ? "|GBuffer" : "|Forward") + (Material.IsTwoSided() ? "|TwoSided" : "|OneSided") + "|" + std::to_string(static_cast<Uint32>(PixelMode)) + (NormalMap ? "|NormalMap" : "|VertexNormal") + (Skinned ? "|Skinned" : ParticleMesh ? "|ParticleMesh" : "|Static") + (Cloth ? "|Cloth" : "") + (Shadowed ? "|Shadowed" : "|Unshadowed") + (Translucent ? "|Translucent" : "|Opaque")};
+        const Core::FString Key{Shader->GetGuid().ToString() + "|" + std::to_string(ShaderHandle.mIndex) + ":" + std::to_string(ShaderHandle.mGeneration) + "|" + ShaderPath + "|" + Shader->GetEntryPoint() + (Shader->WritesGBuffer() ? "|GBuffer" : "|Forward") + (Material.IsTwoSided() ? "|TwoSided" : "|OneSided") + "|" + std::to_string(static_cast<Uint32>(PixelMode)) + (NormalMap ? "|NormalMap" : "|VertexNormal") + (Skinned ? "|Skinned" : ParticleMesh ? "|ParticleMesh" : Landscape ? "|Landscape" : "|Static") + (Cloth ? "|Cloth" : "") + (Shadowed ? "|Shadowed" : "|Unshadowed") + (Translucent ? "|Translucent" : "|Opaque")};
         const auto Existing{mMaterialPipelines.find(Key)};
 
         if (Existing != mMaterialPipelines.end()) {
@@ -1372,6 +1374,10 @@ namespace Renderer {
 
         if (ParticleMesh) {
             VertexDescription.mMacros.push_back({"MACAW_PARTICLE_COLOR", "1"});
+        }
+
+        if (Landscape) {
+            VertexDescription.mMacros.push_back({"MACAW_LANDSCAPE", "1"});
         }
 
         if (PixelMode == Engine::EViewMode::Lit_Gouraud) {
@@ -1456,10 +1462,11 @@ namespace Renderer {
     /**
      * @brief 그림자 아틀라스 깊이 패스에 사용할 깊이 전용 파이프라인을 반환합니다.
      */
-    Renderer::FMaterialPipeline* Renderer::FRenderer::GetDepthPipeline(bool Skinned, bool Cloth) {
+    Renderer::FMaterialPipeline* Renderer::FRenderer::GetDepthPipeline(bool Skinned, bool Cloth, bool Landscape) {
         Cloth = Cloth && Skinned;
+        Landscape = Landscape && !Skinned;
 
-        const Core::FString Key{Skinned ? (Cloth ? "shaders/depth.hlsl|depth|skinned|cloth" : "shaders/depth.hlsl|depth|skinned") : "shaders/depth.hlsl|depth"};
+        const Core::FString Key{Skinned ? (Cloth ? "shaders/depth.hlsl|depth|skinned|cloth" : "shaders/depth.hlsl|depth|skinned") : Landscape ? "shaders/depth.hlsl|depth|landscape" : "shaders/depth.hlsl|depth"};
         const auto Existing{mMaterialPipelines.find(Key)};
 
         if (Existing != mMaterialPipelines.end()) {
@@ -1478,6 +1485,10 @@ namespace Renderer {
         if (Cloth) {
             Description.mMacros.push_back({"MacawCloth", "1"});
         }
+        if (Landscape) {
+            Description.mMacros.push_back({"MACAW_LANDSCAPE", "1"});
+        }
+
         Description.mEntryPoint = "VertexMain";
         Description.mTargetProfile = "vs_5_0";
 
@@ -1627,19 +1638,24 @@ namespace Renderer {
         const std::span<const Renderer::FGpuShadow> Maps{mShadowResources->GetMaps()};
         const Renderer::FMaterialPipeline* DepthPipeline{Maps.empty() ? nullptr : GetDepthPipeline()};
         bool HasSkinned{};
+        bool HasLandscape{};
 
         for (const Renderer::FScenePrimitive& Primitive : Scene.GetPrimitives()) {
-            if (Primitive.mProxy.mSkeletalMesh != nullptr) {
-                HasSkinned = true;
+            HasSkinned = HasSkinned || Primitive.mProxy.mSkeletalMesh != nullptr;
+            HasLandscape = HasLandscape || Primitive.mProxy.mLandscape.has_value();
 
+            if (HasSkinned && HasLandscape) {
                 break;
             }
         }
 
         const Renderer::FMaterialPipeline* SkinDepthPipeline{!Maps.empty() && HasSkinned ? GetDepthPipeline(true) : nullptr};
+        const Renderer::FMaterialPipeline* LandscapeDepthPipeline{!Maps.empty() && HasLandscape ? GetDepthPipeline(false, false, true) : nullptr};
 
-        // 두 깊이 셰이더 중 하나만 바뀌어도 이전 실루엣을 캐시에서 재사용하지 않습니다.
-        const Uint64 DepthShaderRevision{std::max(DepthPipeline != nullptr ? DepthPipeline->GetVertexRevision() : 0, SkinDepthPipeline != nullptr ? SkinDepthPipeline->GetVertexRevision() : 0)};
+        // 각 깊이 셰이더의 변경을 그림자 타일 캐시 키에 반영합니다.
+        const Uint64 DepthShaderRevision{std::max({DepthPipeline != nullptr ? DepthPipeline->GetVertexRevision() : 0,
+            SkinDepthPipeline != nullptr ? SkinDepthPipeline->GetVertexRevision() : 0,
+            LandscapeDepthPipeline != nullptr ? LandscapeDepthPipeline->GetVertexRevision() : 0})};
 
         for (Index_t Index{}; Index < Maps.size(); ++Index) {
             const Renderer::FShadowTileStamp Stamp{mShadowResources->MakeTileStamp(Index, DepthShaderRevision)};
@@ -1718,6 +1734,8 @@ namespace Renderer {
         const bool OpaquePass{Pass == Renderer::EMeshPass::OpaqueMeshPass};
         const bool TranslucencyPass{Pass == Renderer::EMeshPass::TranslucencyMeshPass};
         const bool SurfacePass{Pass != Renderer::EMeshPass::ShadowDepth};
+        constexpr UINT LandscapeTextureSlot{13};
+        constexpr Index_t LandscapeBufferSlot{6};
         const auto ReceivesDecals{[](const Renderer::FMeshDrawCommand& Command) {
             return Command.mParticleInstance == nullptr && Command.mPrimitive->mProxy.mReceivesDecals;
         }};
@@ -1749,17 +1767,19 @@ namespace Renderer {
         Renderer::FMaterialPipeline* LastPipeline{};
         Asset::UMaterial* LastMaterial{};
         Asset::UStaticMesh* LastMesh{};
+        std::optional<Engine::FLandscapeRenderData> LastLandscape{};
         Uint32 LastStencil{};
         Uint32 DrawCalls{};
 
         for (Index_t First{}; First < Commands.size();) {
             const Renderer::FMeshDrawCommand& Command{Commands[First]};
+            const auto& Landscape{Command.mPrimitive->mProxy.mLandscape};
             const bool Receives{ReceivesDecals(Command)};
             Index_t End{static_cast<Index_t>(First + 1)};
 
             if (Command.mPipeline->IsInstanced() && (!TranslucencyPass || Command.mParticleInstance != nullptr)) {
                 while (End < Commands.size() && Commands[End].mPipeline == Command.mPipeline && Commands[End].mMaterial == Command.mMaterial && Commands[End].mMesh == Command.mMesh && Commands[End].mFirstIndex == Command.mFirstIndex && Commands[End].mIndexCount == Command.mIndexCount) {
-                    if ((TranslucencyPass && Commands[End].mParticleInstance == nullptr) || (MarkDecalReceivers && ReceivesDecals(Commands[End]) != Receives)) {
+                    if ((TranslucencyPass && Commands[End].mParticleInstance == nullptr) || (MarkDecalReceivers && ReceivesDecals(Commands[End]) != Receives) || Commands[End].mPrimitive->mProxy.mLandscape != Landscape) {
                         break;
                     }
 
@@ -1849,6 +1869,14 @@ namespace Renderer {
                 LastMesh = Command.mMesh;
             }
 
+            if (Landscape && Landscape != LastLandscape) {
+                ID3D11ShaderResourceView* Resource{Landscape->mHeightMap->GetShaderResourceView()};
+                mContext->VSSetShaderResources(LandscapeTextureSlot, 1, &Resource);
+                mLandscapeBuffer.Update(mContext.Get(), {Landscape->mHeightRange, Landscape->mCellSize, 0.0f, 0.0f});
+                mLandscapeBuffer.Bind(mContext.Get(), RenderCore::EShaderStage::Vertex, LandscapeBufferSlot);
+                LastLandscape = Landscape;
+            }
+
             const UINT FirstIndex{static_cast<UINT>(Command.mFirstIndex)};
 
             if (Command.mPipeline->IsInstanced()) {
@@ -1873,6 +1901,12 @@ namespace Renderer {
         Asset::USkeletalMesh::UnbindClothVertices(mContext.Get(), 11);
         Renderer::FScenePrimitive::FClothParticleBuffer::Unbind(mContext.Get(), RenderCore::EShaderStage::Vertex, 12);
         RenderCore::TConstantBuffer<Renderer::FClothConstants>::Unbind(mContext.Get(), RenderCore::EShaderStage::Vertex, 5);
+
+        if (LastLandscape) {
+            ID3D11ShaderResourceView* Empty{};
+            mContext->VSSetShaderResources(LandscapeTextureSlot, 1, &Empty);
+            mLandscapeBuffer.Unbind(mContext.Get(), RenderCore::EShaderStage::Vertex, LandscapeBufferSlot);
+        }
 
 
         if (SurfacePass) {

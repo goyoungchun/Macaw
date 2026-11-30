@@ -25,6 +25,7 @@ namespace Asset {
     class UStaticMesh;
     class USkeletalMesh;
     class UMaterial;
+    class UTexture2D;
 }
 
 namespace Engine {
@@ -32,6 +33,14 @@ namespace Engine {
 }
 
 namespace Engine {
+
+    struct FLandscapeRenderData {
+        CoreUObject::TObjectRef<Asset::UTexture2D> mHeightMap{};
+        float mHeightRange{};
+        float mCellSize{};
+
+        bool operator==(const FLandscapeRenderData& Other) const = default;
+    };
 
     /**
      * @brief 컴포넌트에서 복사한 식별자, 메시 종류, 월드 행렬과 경계 상자입니다.
@@ -144,6 +153,9 @@ namespace Engine {
          * @brief 파티클 컴포넌트가 매 Tick 만든 그리기 데이터이며 파티클이 아니면 비어 있습니다.
          */
         std::shared_ptr<const Engine::FParticleRenderData> mParticles{};
+
+        /** @brief 평면 격자를 변형할 때 정점 셰이더에 전달하는 높이맵입니다. */
+        std::optional<Engine::FLandscapeRenderData> mLandscape{};
     };
 
 }
