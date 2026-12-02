@@ -5,6 +5,7 @@
 #include "Core/Math/FRotator.h"
 #include "Core/Math/FQuat.h"
 #include "Core/Math/FTransform.h"
+#include "Core/Math/FVector2.h"
 #include "CoreUObject/Reflection/Cast.h"
 #include "CoreUObject/Reflection/FReflectionRegistry.h"
 #include "Engine/AActor.h"
@@ -380,6 +381,16 @@ void FLuaRuntime::RegisterBindings(sol::state_view Lua) {
 
         Mesh->SetCollisionEnabled(Enabled);
         return true;
+    };
+    Component["SetUVTransform"] = [](const FLuaComponentRef& Ref, const FLuaComponentRef& Source, float ScaleU, float ScaleV, float OffsetU, float OffsetV) {
+        auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(&Ref.Resolve())};
+        return Primitive != nullptr && Primitive->SetUVTransform({ScaleU, ScaleV}, {OffsetU, OffsetV},
+            CoreUObject::MakeObjectRef<CoreUObject::UObject>(&Source.Resolve()));
+    };
+    Component["ClearUVTransform"] = [](const FLuaComponentRef& Ref, const FLuaComponentRef& Source) {
+        if (auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(&Ref.Resolve())}; Primitive != nullptr) {
+            Primitive->ClearUVTransform(CoreUObject::MakeObjectRef<CoreUObject::UObject>(&Source.Resolve()));
+        }
     };
     Component["GetBoneWorldLocation"] = [](const FLuaComponentRef& Ref, const Core::FString& BoneName) -> sol::optional<FVector> {
         const auto* Mesh{CoreUObject::Cast<Engine::USkeletalMeshComponent>(&Ref.Resolve())};

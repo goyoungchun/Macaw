@@ -5,7 +5,7 @@ local Settings = {
     ResetBelowZ = -300,
     ExhaustMinSpeed = 0.08,
     ExhaustInterval = 0.18,
-    ExhaustPlayTime = 2,
+    ExhaustPlayTime = 1.5,
     ExhaustPauseTime = 2,
     InteractionDistance = 2.35,
     InteractionHeight = 1.25,
@@ -27,6 +27,8 @@ local RideVoices = {
     { File = "FeelTheWind.wav", Duration = 5.100 },
     { File = "SoMuchFun.wav", Duration = 1.502 },
     { File = "HavingFun.wav", Duration = 1.606 },
+    { File = "WhenWillWeGetThere.wav", Duration = 2.096 },
+    { File = "BlueOrGreenLight.wav", Duration = 2.664 },
 }
 local Conversations = {
     {
