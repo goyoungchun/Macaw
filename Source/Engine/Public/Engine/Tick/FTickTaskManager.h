@@ -119,12 +119,15 @@ namespace Engine {
          */
         bool CanExecuteTick(const Engine::FTickFunction& Function) const;
 
+		// 현재 프레임에 연결된 활성 레벨의 Tick 목록인지 확인
+		bool IsActiveTaskLevel(const Engine::FTickTaskLevel* TaskLevel) const;
+
     private:
         /** @brief 프레임을 갱신하는 월드입니다. 프레임을 정리하면 nullptr입니다. */
         const Engine::UWorld* mWorld{};
 
         /** @brief 일반 프레임 동안 신규 등록과 활성화 알림을 연결한 레벨의 Tick 목록입니다. */
-        Engine::FTickTaskLevel* mTaskLevel{};
+        Core::TArray<Engine::FTickTaskLevel*> mTaskLevels{};
 
         /** @brief 현재 프레임의 Tick에 전달할 초 단위 시간 간격입니다. */
         float mDeltaTime{};

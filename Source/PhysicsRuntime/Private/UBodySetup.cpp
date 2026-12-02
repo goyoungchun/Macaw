@@ -81,6 +81,10 @@ namespace PhysicsRuntime {
         return !mHeightField.mSamples.empty();
     }
 
+    const PhysicsRuntime::FHeightFieldData* PhysicsRuntime::UBodySetup::GetHeightField() const {
+        return HasHeightField() ? &mHeightField : nullptr;
+    }
+
     bool PhysicsRuntime::UBodySetup::AttachHeightField(physx::PxRigidActor& Actor, const FVector& Scale, const PhysicsRuntime::FPhysicsRuntime& Runtime, const physx::PxMaterial& Material) const {
         using physx::PxReal;
         constexpr Int32 MaxPackedHeight{65535};

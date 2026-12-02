@@ -36,23 +36,27 @@ namespace Engine {
          * @return GUID가 일치하는 공간 컴포넌트이며 없으면 nullptr입니다.
          */
         Engine::USceneComponent* FindSceneComponent(const Engine::UWorld* World, const Core::FGuid& Guid) {
-            const Engine::ULevel* Level{World->GetPersistentLevel()};
-
-            if (Level == nullptr || !Guid.IsValid()) {
+            if (World == nullptr || !Guid.IsValid()) {
                 return nullptr;
             }
 
-            for (const auto& Actor : Level->GetActors()) {
-                if (Actor->GetGuid() == Guid) {
-                    return Actor->GetRootComponent();
-                }
+			for (const Engine::ULevel* Level : World->GetActiveLevels()) {
+				if (Level == nullptr) {
+					continue;
+				}
 
-                for (const auto& Component : Actor->GetComponents()) {
-                    if (Component->GetGuid() == Guid) {
-                        return CoreUObject::Cast<Engine::USceneComponent>(Component.get());
-                    }
-                }
-            }
+				for (const auto& Actor : Level->GetActors()) {
+					if (Actor->GetGuid() == Guid) {
+						return Actor->GetRootComponent();
+					}
+
+					for (const auto& Component : Actor->GetComponents()) {
+						if (Component->GetGuid() == Guid) {
+							return CoreUObject::Cast<Engine::USceneComponent>(Component.get());
+						}
+					}
+				}
+			}
 
             return nullptr;
         }

@@ -28,6 +28,16 @@ namespace PhysicsRuntime {
     inline constexpr Uint8 HeightFieldQuadHole{HeightFieldTriangle0Hole | HeightFieldTriangle1Hole};
     class FPhysicsRuntime;
     class UPhysicalMaterial;
+
+    struct FHeightFieldData {
+        Core::TArray<std::uint16_t> mSamples{};
+        Uint32 mSamplesPerSide{};
+        float mQuadSize{};
+        float mMinimumHeight{};
+        float mMaximumHeight{};
+        bool mSetTessFlag{true};
+        Core::TArray<Uint8> mQuadHoleMasks{};
+    };
 }
 
 namespace PhysicsRuntime {
@@ -72,6 +82,7 @@ namespace PhysicsRuntime {
         void SetHeightField(Core::TArray<std::uint16_t> Samples, Uint32 SamplesPerSide, float QuadSize, float MinimumHeight, float MaximumHeight, bool SetTessFlag = true, Core::TArray<Uint8> QuadHoleMasks = {});
         /** @brief 정적 바디에 붙일 높이 필드가 있으면 true입니다. */
         bool HasHeightField() const;
+        const PhysicsRuntime::FHeightFieldData* GetHeightField() const;
 
         /**
          * @brief 바디에 지정한 물리 재질을 반환합니다.
@@ -227,17 +238,8 @@ namespace PhysicsRuntime {
     private:
         bool AttachHeightField(physx::PxRigidActor& Actor, const FVector& Scale, const PhysicsRuntime::FPhysicsRuntime& Runtime, const physx::PxMaterial& Material) const;
 
-        struct FHeightFieldData {
-            Core::TArray<std::uint16_t> mSamples{};
-            Uint32 mSamplesPerSide{};
-            float mQuadSize{};
-            float mMinimumHeight{};
-            float mMaximumHeight{};
-            bool mSetTessFlag{true};
-            Core::TArray<Uint8> mQuadHoleMasks{};
-        };
-
-        FHeightFieldData mHeightField{};
+    private:
+        PhysicsRuntime::FHeightFieldData mHeightField{};
 
 
         /**

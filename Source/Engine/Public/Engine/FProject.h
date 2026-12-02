@@ -78,6 +78,10 @@ namespace Engine {
         bool UsesForwardShading() const;
         bool SetForwardShading(bool ForwardShading, Core::FString& Error);
 
+		// 프로젝트 기본 게임 모드 클래스 이름 조회 및 저장
+		const Core::FString& GetDefaultGameMode() const;
+		bool SetDefaultGameMode(const Core::FString& ClassName, Core::FString& Error);
+
         /**
          * @brief 마지막으로 연 프로젝트 설정의 버전을 반환합니다.
          * @return 프로젝트 파일에서 읽은 버전이며 열기 전에는 0입니다.
@@ -135,6 +139,7 @@ namespace Engine {
          * @brief 콘텐츠 폴더 기준으로 저장하는 시작 장면의 상대 경로입니다.
          */
         Core::FString mStartupScene{"Maps/Main.masset"};
+		Core::FString mDefaultGameMode{};
         bool mForwardShading{};
 
         /**

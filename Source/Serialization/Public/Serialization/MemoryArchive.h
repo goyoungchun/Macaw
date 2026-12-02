@@ -8,6 +8,7 @@
 
 #include "Core/Archive.h"
 #include <functional>
+#include <span>
 
 namespace Serialization {
 
@@ -37,6 +38,7 @@ namespace Serialization {
          * @param[in] Bytes 바이너리 데이터를 읽거나 기록할 바이트 배열입니다.
          */
         explicit FMemoryArchive(const Core::TArray<Uint8>& Bytes);
+        explicit FMemoryArchive(std::span<const Uint8> Bytes);
 
     public:
         /**
@@ -44,6 +46,8 @@ namespace Serialization {
          * @return 로드 아카이브에서 아직 읽지 않은 바이트 수를 나타내는 정수 값입니다.
          */
         std::size_t GetRemainingBytes() const;
+        std::span<const Uint8> ReadBytes(std::size_t Size);
+        void WriteBytes(std::span<const Uint8> Bytes);
         void SetStringReader(Serialization::FMemoryArchive::FStringReader Reader);
 
         /**
@@ -137,8 +141,7 @@ namespace Serialization {
         /**
          * @brief 로드할 바이트 배열의 비소유 주소입니다.
          */
-        const Core::TArray<Uint8>* mReadBytes{};
-
+        std::span<const Uint8> mReadBytes{};
         /**
          * @brief 로드 바이트 배열에서 다음에 읽을 위치입니다.
          */

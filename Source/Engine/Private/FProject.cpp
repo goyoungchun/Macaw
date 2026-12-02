@@ -6,6 +6,7 @@
 
 #include "Engine/FProject.h"
 #include "Engine/Particles/ParticleAssets.h"
+#include "Engine/UI/WidgetAssets.h"
 #include "Core/FilePath.h"
 #include "Serialization/JsonArchive.h"
 
@@ -191,6 +192,7 @@ namespace Engine {
         Uint32 Version{};
         Core::FString Name{};
         Core::FString StartupScene{};
+		Core::FString DefaultGameMode{};
         bool ForwardShading{};
 
         Archive.Serialize("Version", Version);
@@ -216,7 +218,11 @@ namespace Engine {
             Archive.Serialize("ForwardShading", ForwardShading);
         }
 
-        if (Archive.HasError() || Name.empty() || Name.find('\0') != Core::FString::npos || StartupScene.empty() || StartupScene.find('\0') != Core::FString::npos) {
+		if (Archive.HasField("DefaultGameMode")) {
+			Archive.Serialize("DefaultGameMode", DefaultGameMode);
+		}
+
+        if (Archive.HasError() || Name.empty() || Name.find('\0') != Core::FString::npos || StartupScene.empty() || StartupScene.find('\0') != Core::FString::npos || DefaultGameMode.find('\0') != Core::FString::npos) {
             Error = Archive.HasError() ? Archive.GetError() : "Unsupported or invalid project settings";
 
             return false;
@@ -225,6 +231,7 @@ namespace Engine {
         auto Assets{std::make_unique<Asset::FAssetManager>(File.parent_path() / "Content")};
 
         Engine::RegisterParticleAssetTypes(*Assets);
+		Engine::RegisterWidgetAssetTypes(*Assets);
 
         const std::filesystem::path RelativeScene{Core::FilePath::FromUtf8(StartupScene)};
 
@@ -244,6 +251,7 @@ namespace Engine {
         mFilePath = File;
         mName = std::move(Name);
         mStartupScene = RelativePath;
+		mDefaultGameMode = std::move(DefaultGameMode);
         mForwardShading = ForwardShading;
         mAssets = std::move(Assets);
 
@@ -266,11 +274,13 @@ namespace Engine {
         Uint32 Version{mVersion};
         Core::FString Name{mName};
         Core::FString StartupScene{mStartupScene};
+		Core::FString DefaultGameMode{mDefaultGameMode};
         bool ForwardShading{mForwardShading};
 
         Archive.Serialize("Version", Version);
         Archive.Serialize("Name", Name);
         Archive.Serialize("StartupScene", StartupScene);
+		Archive.Serialize("DefaultGameMode", DefaultGameMode);
         Archive.Serialize("ForwardShading", ForwardShading);
 
         const bool Saved{!Archive.HasError() && Archive.Save(mFilePath)};
@@ -327,6 +337,30 @@ namespace Engine {
 
         return true;
     }
+
+	const Core::FString& Engine::FProject::GetDefaultGameMode() const {
+		return mDefaultGameMode;
+	}
+
+	bool Engine::FProject::SetDefaultGameMode(const Core::FString& ClassName, Core::FString& Error) {
+		if (ClassName.find('\0') != Core::FString::npos) {
+			Error = "Invalid default game mode class name";
+
+			return false;
+		}
+
+		const Core::FString Previous{mDefaultGameMode};
+
+		mDefaultGameMode = ClassName;
+
+		if (!Save(Error)) {
+			mDefaultGameMode = Previous;
+
+			return false;
+		}
+
+		return true;
+	}
 
     /**
      * @brief 마지막으로 연 프로젝트 설정의 버전을 반환합니다.

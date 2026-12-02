@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include "Asset/FMaterialGraph.h"
+#include <optional>
+
 #include "Core/Types.h"
 #include "Core/Guid.h"
 #include "Asset/EBlendMode.h"
@@ -151,6 +154,7 @@ namespace Asset {
          * @brief 머티리얼 표면의 불투명·반투명 블렌드 방식입니다.
          */
         Asset::EBlendMode mBlendMode{Asset::EBlendMode::Opaque};
+        std::optional<Asset::FMaterialGraph> mMaterialGraph{};
     };
 
 }

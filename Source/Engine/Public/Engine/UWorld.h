@@ -11,9 +11,11 @@
 #include "CoreUObject/TObjectRef.h"
 
 #include "Core/ReflectionMacros.h"
+#include "CoreUObject/FObjectReference.h"
 #include "CoreUObject/UObject.h"
 #include "Engine/EWorldType.h"
 #include "Engine/EWorldPlayState.h"
+#include "Engine/FWorldContext.h"
 #include "Engine/FWorldHandle.h"
 #include "Engine/Subsystem/FSubsystemCollection.h"
 #include "Engine/Tick/FTickTaskManager.h"
@@ -47,6 +49,8 @@ namespace Engine {
     class AActor;
     class UWorldSubsystem;
     class UEngine;
+	class FProject;
+    class UGameInstance;
     class FWorldContext;
     class FLuaRuntime;
     class ULuaScriptComponent;
@@ -56,6 +60,10 @@ namespace Engine {
     class UCameraComponent;
     class UPrimitiveComponent;
     class APlayerCameraManager;
+    class AGameMode;
+    class APlayerController;
+    class AHUD;
+	class UWorldSettings;
     struct FWorldHit;
 
     enum class EPrimitiveType : Uint8;
@@ -145,6 +153,18 @@ namespace Engine {
          * @return 장면 전환 요청을 접수했으면 true입니다.
          */
         bool OpenScene(const Core::FString& ScenePath);
+
+		// 목적지 씬과 시작 태그로 레벨 전환 예약
+		bool RequestLevelTransition(const Core::FString& TargetScenePath, const Core::FString& TargetPlayerStartTag = {});
+
+		// 전환 모드와 로딩창 옵션을 포함한 설정 구조체로 레벨 전환 예약
+		bool RequestLevelTransitionWithConfig(const Engine::FLevelTransitionRequest& Request);
+
+		// 현재 월드 컨텍스트가 소유한 게임 인스턴스 조회
+		Engine::UGameInstance* GetGameInstance() const;
+
+		// 지정한 액터를 태그에 맞는 PlayerStart 위치와 회전으로 이동
+		bool TeleportActorToPlayerStart(Engine::AActor* Actor, const Core::FString& PlayerStartTag = {});
 
         /**
          * @brief 정지 상태의 Game 또는 PIE 월드에서 게임 생명주기를 시작합니다.
@@ -241,6 +261,15 @@ namespace Engine {
          */
         Engine::APlayerCameraManager* GetPlayerCameraManager() const;
 
+		// 현재 월드의 게임 모드, 플레이어 컨트롤러, HUD 조회
+		Engine::AGameMode* GetAuthGameMode() const;
+		Engine::APlayerController* GetFirstPlayerController() const;
+		Engine::AHUD* GetHUD() const;
+
+		// 현재 월드의 설정 객체와 유효 중력 가속도 조회
+		Engine::UWorldSettings* GetWorldSettings() const;
+		float GetGravityZ() const;
+
         /**
          * @brief 아직 레벨이 없는 월드에 영속 레벨의 소유권을 연결합니다.
          * @param[in] Level 소유권을 넘겨받을 영속 레벨입니다.
@@ -253,6 +282,24 @@ namespace Engine {
          * @return 조회한 값의 비소유 주소이며, 해당 값이 없으면 nullptr입니다.
          */
         Engine::ULevel* GetPersistentLevel() const;
+
+		// 실행 중인 월드에 스트리밍 레벨을 추가하고 액터와 컴포넌트를 활성화
+		bool AddStreamingLevel(std::unique_ptr<Engine::ULevel> Level);
+
+		// 월드에 등록된 스트리밍 레벨을 안전하게 비활성화하고 제거
+		bool RemoveStreamingLevel(Engine::ULevel* Level);
+
+		// 현재 월드에 등록된 모든 스트리밍 레벨 목록을 반환
+		const Core::TArray<std::unique_ptr<Engine::ULevel>>& GetStreamingLevels() const;
+
+		// 영속 레벨과 모든 스트리밍 레벨을 포함한 활성 레벨 목록을 반환
+		Core::TArray<Engine::ULevel*> GetActiveLevels() const;
+
+		// 영속 레벨과 모든 스트리밍 레벨에서 GUID와 일치하는 객체를 검색
+		CoreUObject::UObject* FindObjectByGuid(const Core::FGuid& Guid) const;
+
+		// 월드 내 모든 활성 레벨의 액터와 컴포넌트를 GUID 맵에 수집
+		void CollectWorldGuidMap(CoreUObject::FObjectGuidMap& OutObjects) const;
 
         /**
          * @brief 객체의 실제 소유 관계가 이 월드에 속하는지 검사합니다.
@@ -285,6 +332,10 @@ namespace Engine {
          * @return 대상의 비소유 주소이며, 없거나 유효하지 않으면 nullptr입니다.
          */
         Asset::FAssetManager* GetAssets() const;
+
+		// 현재 월드가 속한 프로젝트 비소유 참조 설정 및 조회
+		void SetProject(Engine::FProject* Project);
+		Engine::FProject* GetProject() const;
 
         /**
          * @brief 물리 장면 생성에 사용할 PhysX 런타임의 비소유 주소를 설정합니다.
@@ -357,6 +408,9 @@ namespace Engine {
          * @note 실행 중 추가된 액터는 즉시 시작되며 이미 진행 중인 Tick 스냅샷에는 포함되지 않습니다.
          */
         Engine::AActor* SpawnActor(const CoreUObject::UClass* Class);
+
+		// 지정한 레벨에 액터 클래스 인스턴스를 생성해 추가
+		Engine::AActor* SpawnActorInLevel(const CoreUObject::UClass* Class, Engine::ULevel* TargetLevel);
 
         /**
          * @brief 지정한 기본 메시 종류의 액터를 생성하여 영속 레벨에 추가합니다.
@@ -487,10 +541,19 @@ namespace Engine {
          */
         void UpdateOverlaps();
 
+		// 시작 시점에 이미 겹친 쌍을 이벤트 없이 초기 상태로 기록
+		void SyncInitialOverlaps();
+
+		// 전달받은 시작 태그에 해당하는 PlayerStart로 플레이어 배치
+		void ApplyIncomingPlayerStart();
+
         /**
          * @brief 가장 바깥 전달 범위 이후 종료 요청과 액터 삭제 및 월드 종료를 처리합니다.
          */
         void FlushPendingActors();
+
+		// 스트리밍 레벨 하나를 즉시 비활성화하고 소유권을 해제
+		bool RemoveStreamingLevelImmediate(Engine::ULevel* Level);
 
         /**
          * @brief 월드 상태에 맞추어 새 액터의 시작 콜백을 전달합니다.
@@ -539,6 +602,11 @@ namespace Engine {
          */
         Core::FString mPendingScenePath{};
 
+		// 전환 요청 구조체와 예약 여부 상태
+		Engine::FLevelTransitionRequest mPendingTransitionRequest{};
+		bool mHasPendingTransitionRequest{};
+		Core::FString mIncomingPlayerStartTag{};
+
         /**
          * @brief 활성 카메라 컴포넌트의 비소유 객체 핸들입니다.
          */
@@ -549,10 +617,21 @@ namespace Engine {
          */
         CoreUObject::TObjectRef<Engine::APlayerCameraManager> mPlayerCameraManager{};
 
+		// 실행 중인 월드의 게임 모드, 플레이어 컨트롤러, HUD 참조
+		CoreUObject::TObjectRef<Engine::AGameMode> mGameMode{};
+		CoreUObject::TObjectRef<Engine::APlayerController> mPlayerController{};
+		CoreUObject::TObjectRef<Engine::AHUD> mHUD{};
+
         /**
          * @brief 프로젝트 에셋을 조회할 관리자의 비소유 주소입니다.
          */
         Asset::FAssetManager* mAssets{};
+
+		// 현재 월드가 속한 프로젝트의 비소유 포인터
+		Engine::FProject* mProject{};
+
+		// 컨텍스트가 소유한 게임 인스턴스의 비소유 포인터
+		Engine::UGameInstance* mGameInstance{};
 
         /**
          * @brief 뷰포트 입력을 전달할 액터의 비소유 객체 핸들입니다.
@@ -580,6 +659,13 @@ namespace Engine {
          * @brief 월드가 소유한 영속 레벨입니다.
          */
         std::unique_ptr<Engine::ULevel> mPersistentLevel{};
+
+		// 런타임에 동적으로 추가되고 제거되는 스트리밍 레벨 목록
+		Core::TArray<std::unique_ptr<Engine::ULevel>> mStreamingLevels{};
+
+		// 콜백 전달 중 제거 요청된 스트리밍 레벨 지연 큐
+		Core::TArray<Engine::ULevel*> mPendingRemoveLevels{};
+		mutable std::unique_ptr<Engine::UWorldSettings> mWorldSettings{};
         Engine::FSubsystemCollection mSubsystems{}; ///< 월드의 생명 주기에 따라 생성하고 종료하는 서비스 컬렉션입니다.
 
         /** @brief 영속 레벨을 갱신할 때 사용할 일반 및 일시정지 프레임의 실행 큐를 관리합니다. */

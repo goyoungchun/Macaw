@@ -83,7 +83,9 @@ namespace Asset {
          * @brief 뼈별 충돌 모양과 관절 설정을 바이너리 본문으로 저장하는 물리 에셋입니다.
          */
         PhysicsAsset,
-        Redirector ///< 옮기거나 이름을 바꾼 에셋의 새 경로를 가리킵니다.
+        Redirector, ///< 옮기거나 이름을 바꾼 에셋의 새 경로를 가리킵니다.
+		// 인게임 UI 위젯 트리를 JSON 본문으로 저장하는 위젯 에셋
+		Widget
     };
 
     /**

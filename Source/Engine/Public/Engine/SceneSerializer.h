@@ -11,6 +11,7 @@
 #include "Engine/EWorldType.h"
 
 #include <filesystem>
+#include <span>
 
 namespace Asset {
     class FAssetManager;
@@ -48,6 +49,9 @@ namespace Engine {
          * @return 생성한 월드 컨텍스트의 단독 소유권이며, 실패하면 nullptr입니다.
          */
         static std::unique_ptr<Engine::FWorldContext> Load(const std::filesystem::path& Path, Core::FString& Error, Asset::FAssetManager* Assets = nullptr, Engine::EWorldType Type = Engine::EWorldType::Editor);
+
+        static bool SplitPayload(std::span<const Uint8> Payload, std::span<const Uint8>& Json, std::span<const Uint8>& Navigation, Core::FString& Error);
+        static bool BuildPayload(std::span<const Uint8> Json, std::span<const Uint8> Navigation, Core::TArray<Uint8>& Payload, Core::FString& Error);
 
         /**
          * @brief 아카이브 모드에 따라 값을 읽거나 저장합니다.

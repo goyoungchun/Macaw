@@ -68,6 +68,7 @@ struct ShaderOptions
     float  DisableFinalAlpha              = 0;         // If 1 then fragment shader will always output alpha = 1
 
     bool   ForceNearestSampling           = false;     // If true fragment shader will always sample from texel centers
+    bool   mSrgbTexture{};
 
     ImVec2 GridWidth                      = {0,0};     // Width in UV coords of grid line
     ImVec4 GridColor                      = {0,0,0,0};

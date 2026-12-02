@@ -15,6 +15,7 @@
 #include "Engine/FWorldContext.h"
 #include "Engine/SceneSerializer.h"
 #include "Engine/UWorld.h"
+#include "Engine/WorldPartition/FCellSerializer.h"
 
 #include <algorithm>
 
@@ -75,7 +76,9 @@ namespace Game {
 
             mPlatform.GetInput().SetGameInputEnabled(true);
 
-            if (mEngine.GetWorld()->GetPlayState() == Engine::EWorldPlayState::Playing) {
+			Engine::UWorld* InputWorld{mEngine.GetWorld()};
+
+            if (InputWorld != nullptr && InputWorld->GetPlayState() == Engine::EWorldPlayState::Playing) {
                 mGameClient.ProcessInput(mPlatform.GetInput(), DeltaTime.GetBase());
             }
 
@@ -90,22 +93,27 @@ namespace Game {
             }
 
             if (!TransitionError.empty()) {
-                if (SceneChanged) {
+                if (SceneChanged && mEngine.GetWorld() == nullptr) {
                     return ReportFailure(TransitionError);
                 }
 
                 Core::ErrorHandler::Report("Scene transition", TransitionError, Core::ErrorHandler::EErrorLevel::Warning);
             }
 
-            Engine::UWorld* World{mEngine.GetWorld()};
+			const Engine::FWorldContext* ActiveContext{mEngine.GetWorldContext(mEngine.GetWorldHandle())};
+			const bool LoadingScene{ActiveContext != nullptr && ActiveContext->IsLoadingScene()};
+            Engine::UWorld* World{ActiveContext != nullptr ? ActiveContext->GetWorld() : nullptr};
 
-            if (World == nullptr || World->GetActiveCamera() == nullptr) {
-                return ReportFailure("The game world has no active camera");
-            }
+			// 비동기 로딩 중에는 월드가 비어 있어도 로딩 UI 출력을 계속 진행
+			if (!LoadingScene) {
+				if (World == nullptr || World->GetActiveCamera() == nullptr) {
+					return ReportFailure("The game world has no active camera");
+				}
 
-            if (World->GetPlayState() == Engine::EWorldPlayState::Stopped) {
-                break;
-            }
+				if (World->GetPlayState() == Engine::EWorldPlayState::Stopped) {
+					break;
+				}
+			}
 
             mEngine.SynchronizeWorld();
             mViewport->Draw();
@@ -151,8 +159,18 @@ namespace Game {
 
         MACAW_LOG(LogGame, Log, "Loading game startup scene '{}'.", Startup);
 
-        const auto ScenePath{mProject.GetAssets()->ResolvePath(Core::FilePath::FromUtf8(Startup), Error)};
-        auto Context{ScenePath.empty() ? nullptr : Engine::FSceneSerializer::Load(ScenePath, Error, mProject.GetAssets(), Engine::EWorldType::Game)};
+        const std::filesystem::path ScenePath{mProject.GetAssets()->ResolvePath(Core::FilePath::FromUtf8(Startup), Error)};
+        std::unique_ptr<Engine::FWorldContext> Context{};
+
+		if (!ScenePath.empty()) {
+			bool HandledPartition{};
+
+			if (!Engine::FCellSerializer::TryLoadPartitionedScene(ScenePath, mProject.GetAssets(), Engine::EWorldType::Game, false, Context, HandledPartition, Error)) {
+				if (!HandledPartition) {
+					Context = Engine::FSceneSerializer::Load(ScenePath, Error, mProject.GetAssets(), Engine::EWorldType::Game);
+				}
+			}
+		}
 
         if (Context == nullptr) {
             return false;
@@ -170,6 +188,10 @@ namespace Game {
 
             return false;
         }
+
+		if (Engine::FWorldContext* ActiveContext{mEngine.GetWorldContext(mEngine.GetWorldHandle())}) {
+			ActiveContext->GetTransitionState().mCurrentScenePath = Startup;
+		}
 
         mViewport = std::make_unique<Engine::FSceneViewport>(&mRenderer, &mGameClient);
 

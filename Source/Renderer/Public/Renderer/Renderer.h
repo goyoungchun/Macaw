@@ -11,6 +11,7 @@
 #include "Engine/FSceneInterface.h"
 #include "Engine/FRenderTarget.h"
 #include "Engine/FSceneViewFamily.h"
+#include "Engine/FDrawVertex.h"
 #include "Engine/EPrimitiveType.h"
 #include "Engine/EVertexFactoryType.h"
 #include "Engine/EEditorMesh.h"
@@ -39,6 +40,7 @@ namespace Renderer {
     class FTextRenderer;
     class FSpriteRenderer;
     class FParticleRenderer;
+	class FGameUIRenderer;
     class FMaterialPipeline;
     class FShaderInstance;
     class FLightingResources;
@@ -179,6 +181,12 @@ namespace Renderer {
          */
         void BeginRenderingViewFamily(const Engine::FSceneViewFamily& Family) override;
 
+		// 씬 없이 뷰포트 렌더 타깃을 기본 배경색으로 초기화
+		void ClearViewportRenderTarget(Engine::FRenderTarget* Target) override;
+
+		// 씬이나 카메라 없이 지정한 렌더 타깃에 뷰포트 UI를 출력
+		void RenderViewportUI(Engine::FRenderTarget* Target, const Engine::FWidgetDrawList& DrawList, const FVector2& ViewportSize) override;
+
         /**
          * @brief UI 렌더링에 사용할 백 버퍼와 뷰포트를 설정합니다.
          */
@@ -284,7 +292,8 @@ namespace Renderer {
          * @param[in] ReceiveShadows 그림자 수신 셰이더 변형의 사용 여부입니다.
          * @param[in] Cloth 스키닝 경로에서 천 시뮬레이션 정점을 적용할 파이프라인 변형을 선택합니다.
          */
-        Renderer::FMaterialPipeline* GetMaterialPipeline(const Asset::UMaterial& Material, Engine::EViewMode Mode = Engine::EViewMode::Lit_Phong, Engine::EVertexFactoryType FactoryType = Engine::EVertexFactoryType::Static, bool ReceiveShadows = true, bool Cloth = false, bool LandscapeHoles = false);
+        Renderer::FMaterialPipeline* GetMaterialPipeline(const Asset::UMaterial& Material, Engine::EViewMode Mode = Engine::EViewMode::Lit_Phong, Engine::EVertexFactoryType FactoryType = Engine::EVertexFactoryType::Static, bool ReceiveShadows = true, bool Cloth = false, bool LandscapeHoles = false, Core::FString* Error = nullptr);
+        bool ValidateMaterialGraph(Asset::UMaterial& Material, Core::FString& Error, Uint32& ErrorExpression);
 
         /**
          * @brief 그림자 아틀라스 깊이 패스에 사용할 깊이 전용 파이프라인을 반환합니다.
@@ -324,7 +333,7 @@ namespace Renderer {
          * @param[in] SourceShader 컴파일 결과를 보관할 객체의 비소유 주소이며, nullptr이면 관리자가 소유하는 셰이더를 사용합니다.
          * @return 조합에 대응하는 공유 셰이더 인스턴스입니다.
          */
-        std::shared_ptr<Renderer::FShaderInstance> GetShaderInstance(const RenderCore::FShaderDescription& Description, Renderer::EMeshPass Pass, bool Instanced, bool Skinned, RenderCore::UShader* SourceShader = nullptr);
+        std::shared_ptr<Renderer::FShaderInstance> GetShaderInstance(const RenderCore::FShaderDescription& Description, Renderer::EMeshPass Pass, bool Instanced, bool Skinned, RenderCore::UShader* SourceShader = nullptr, Core::FString* Error = nullptr);
 
         /**
          * @brief 스왑 체인을 조정하고 백 버퍼 렌더 타깃 뷰를 생성합니다.
@@ -368,7 +377,8 @@ namespace Renderer {
          * @param[in] Elements 이번 프레임의 에디터 보조 도형입니다.
          * @param[in] DepthTest 깊이 검사를 적용할지 지정합니다.
          */
-        void DrawLines(const Engine::FPrimitiveDrawInterface* Elements, bool DepthTest);
+        void DrawLines(const Engine::FPrimitiveDrawInterface* Elements, bool DepthTest, bool DepthWrite = true);
+        void DrawTriangles(const Engine::FPrimitiveDrawInterface* Elements);
 
         /**
          * @brief 깊이 검사 단계에 해당하는 에디터 메시들을 GPU에 제출합니다.
@@ -518,6 +528,9 @@ namespace Renderer {
          */
         std::unique_ptr<Renderer::FTextRenderer> mTextRenderer{};
 
+		// 스크린 공간 게임 UI 위젯 렌더러
+		std::unique_ptr<Renderer::FGameUIRenderer> mGameUIRenderer{};
+
         /**
          * @brief 투명 텍스처 쿼드 렌더러입니다.
          */
@@ -589,6 +602,9 @@ namespace Renderer {
          */
         Microsoft::WRL::ComPtr<ID3D11InputLayout> mLineLayout{};
 
+        Microsoft::WRL::ComPtr<ID3D11VertexShader> mTriangleVertexShader{};
+        Microsoft::WRL::ComPtr<ID3D11InputLayout> mTriangleLayout{};
+
         /**
          * @brief 뷰·투영 상수 버퍼입니다.
          */
@@ -614,6 +630,8 @@ namespace Renderer {
          * @brief 보조 선분용 동적 정점 버퍼입니다.
          */
         RenderCore::TVertexBuffer<Renderer::FLineVertex> mLineBuffer{};
+
+        RenderCore::TVertexBuffer<Engine::FDrawVertex> mTriangleBuffer{};
 
         /**
          * @brief 메시 인스턴스의 객체 상수를 업로드하는 인스턴스 버퍼입니다.

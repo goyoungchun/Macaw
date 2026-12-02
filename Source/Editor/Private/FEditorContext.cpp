@@ -38,6 +38,9 @@
 #include "Engine/ACameraActor.h"
 #include "Engine/ALevelSequenceActor.h"
 #include "Engine/Landscape/ALandscape.h"
+#include "Engine/Navigation/ANavMeshBoundsVolume.h"
+#include "Engine/Navigation/ARecastNavMesh.h"
+#include "Engine/Navigation/UNavigationSystem.h"
 #include "Engine/Component/UCameraComponent.h"
 #include "Engine/EPrimitiveType.h"
 #include "Engine/Component/UActorComponent.h"
@@ -59,6 +62,7 @@
 #include "Core/Log/OutputDeviceRedirector.h"
 
 #include <Windows.h>
+#include <optional>
 #include <utility>
 
 using namespace Core::Literals;
@@ -240,7 +244,7 @@ namespace Editor {
             return;
         }
 
-        if (Before.mBytes == After.mBytes) {
+        if (Before.mBytes == After.mBytes && Before.mBakedNavMeshes == After.mBakedNavMeshes) {
             return;
         }
 
@@ -298,13 +302,22 @@ namespace Editor {
     }
 
     bool Editor::FEditorContext::CaptureSceneMemento(FSceneMemento& State) {
+        const auto* Context{mEngine->GetWorldContext(mWorld)};
         Serialization::FMemoryArchive Archive{State.mBytes};
-        Engine::FWorldSerializer::Serialize(Archive, mEngine->GetWorldContext(mWorld));
+        Engine::FWorldSerializer::Serialize(Archive, Context);
 
         if (Archive.HasError()) {
             AddLog("Cannot capture scene history: " + Archive.GetError());
 
             return false;
+        }
+
+        for (const auto& Actor : Context->GetWorld()->GetPersistentLevel()->GetActors()) {
+            if (const auto* NavMesh{CoreUObject::Cast<Engine::ARecastNavMesh>(Actor.get())}; NavMesh != nullptr && !NavMesh->IsPendingDestroy()) {
+                if (auto Mesh{NavMesh->GetBakedNavMesh()}; Mesh != nullptr) {
+                    State.mBakedNavMeshes.emplace_back(NavMesh->GetGuid(), std::move(Mesh));
+                }
+            }
         }
 
         for (CoreUObject::TObjectRef<Engine::AActor> Handle : GetSelectedActors()) {
@@ -350,6 +363,16 @@ namespace Editor {
                 if (Component->GetGuid() == State.mSelectedObject) {
                     SelectedObject = CoreUObject::MakeObjectRef(Component);
                 }
+            }
+        }
+
+        for (const auto& [Guid, Mesh] : State.mBakedNavMeshes) {
+            const auto Position{Actors.find(Guid)};
+            auto* NavMesh{Position != Actors.end() ? CoreUObject::Cast<Engine::ARecastNavMesh>(Position->second.Get()) : nullptr};
+            Core::FString Error{};
+            if (NavMesh == nullptr || !NavMesh->SetBakedNavMesh(Mesh, Error)) {
+                AddLog(NavMesh == nullptr ? "Cannot restore scene history: missing NavMesh actor" : "Cannot restore scene history: " + Error);
+                return false;
             }
         }
 
@@ -432,12 +455,18 @@ namespace Editor {
         Core::TArray<CoreUObject::TObjectRef<Engine::AActor>> Handles{};
         const Engine::UWorld* World{GetWorld()};
 
-        if (World != nullptr && World->GetPersistentLevel() != nullptr) {
-            for (const auto& Actor : World->GetPersistentLevel()->GetActors()) {
-                if (!Actor->IsPendingDestroy()) {
-                    Handles.push_back(CoreUObject::MakeObjectRef(Actor));
-                }
-            }
+        if (World != nullptr) {
+			for (const Engine::ULevel* Level : World->GetActiveLevels()) {
+				if (Level == nullptr) {
+					continue;
+				}
+
+				for (const auto& Actor : Level->GetActors()) {
+					if (!Actor->IsPendingDestroy()) {
+						Handles.push_back(CoreUObject::MakeObjectRef(Actor));
+					}
+				}
+			}
         }
 
         return Handles;
@@ -1381,6 +1410,10 @@ namespace Editor {
 
         return mSceneEditChanged || mSceneRevision != mSavedSceneRevision || (Context != nullptr && mCameraProvider && Context->GetEditorCamera() != mCameraProvider());
     }
+
+	bool Editor::FEditorContext::HasUnsavedSceneEdits() const {
+		return mSceneEditChanged || mSceneRevision != mSavedSceneRevision;
+	}
 
     /**
      * @brief 현재 연결된 프로젝트의 비소유 주소를 반환합니다.
@@ -2336,6 +2369,17 @@ namespace Editor {
             return nullptr;
         }
 
+        if (Actor->IsA<Engine::ANavMeshBoundsVolume>()) {
+            auto* NavigationSystem{World->GetSubsystem<Engine::UNavigationSystem>()};
+
+            if (NavigationSystem == nullptr || NavigationSystem->EnsureDefaultNavData() == nullptr) {
+                World->DestroyActor(CoreUObject::MakeObjectRef(Actor));
+                AddLog("Could not create default navigation data.");
+
+                return nullptr;
+            }
+        }
+
         if (auto* Sprite{CoreUObject::Cast<Engine::UBillboardComponent>(Actor->GetRootComponent())}) {
             Sprite->SetTexturePath("/Engine/Editor/Icon/Pawn_64x.png");
         }
@@ -2343,6 +2387,36 @@ namespace Editor {
         CompleteActorSpawn(Actor, "Placed ");
 
         return Actor;
+    }
+
+    bool Editor::FEditorContext::BuildNavigation() {
+        if (!CanModifyScene() || IsSceneEditActive()) {
+            return false;
+        }
+
+        auto* NavigationSystem{GetWorld()->GetSubsystem<Engine::UNavigationSystem>()};
+
+        if (NavigationSystem == nullptr) {
+            return false;
+        }
+
+        std::optional<Editor::FEditorContext::FSceneEditScope> Edit{};
+
+        const auto* PreviousNavData{NavigationSystem->GetDefaultNavData()};
+        if (PreviousNavData != nullptr || !NavigationSystem->GetNavigationBounds().empty()) {
+            Edit.emplace(*this);
+        }
+
+        Core::FString Error{};
+        const bool Built{NavigationSystem->BuildNavigation(Error)};
+
+        if (Edit.has_value() && (Built || (PreviousNavData == nullptr && NavigationSystem->GetDefaultNavData() != nullptr))) {
+            NoteSceneEdit();
+        }
+
+        AddLog(Built ? Core::FString{"Navigation build finished."} : "Could not build navigation. " + Error);
+
+        return Built;
     }
 
     bool Editor::FEditorContext::CreateLandscape(const Editor::FLandscapeCreateSettings& Settings, Core::FString& Error) {

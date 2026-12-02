@@ -251,7 +251,7 @@ namespace Editor {
                 const char* PlayStatus{};
 
                 if (mPlayClient != nullptr) {
-                    PlayStatus = mPlayInputCaptured ? "Playing | Shift+F1: Release input | Esc: Stop" : "Playing | Click viewport to control | Esc: Stop";
+                    PlayStatus = mPlayInputCaptured ? "Playing | F8: Eject | Shift+F1: Release input | Esc: Stop" : "Playing | Click viewport to control | F8: Eject | Esc: Stop";
                 }
 
                 Editor::ViewportToolbar::Draw(&mClient, Region.x, AllowInput, PlayStatus, SetViewType, DrawLayout);

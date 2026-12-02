@@ -25,7 +25,15 @@ struct FSurfaceMaterial {
  */
 FSurfaceMaterial ReadSurfaceMaterial(FPixelInput Input, bool IsFrontFace) {
     FSurfaceMaterial Surface = {(FSurfaceMaterial)0};
+#if defined(MACAW_MATERIAL_GRAPH)
+    float3 GraphBaseColor = {0.0f, 0.0f, 0.0f};
+    float3 GraphEmissive = {0.0f, 0.0f, 0.0f};
+    EvaluateMaterialGraph(Input, GraphBaseColor, GraphEmissive);
+    Surface.mColor = float4(GraphBaseColor, 1.0f);
+    Surface.mEmissive = GraphEmissive;
+#else
     Surface.mColor = BaseColor * Input.mColor * BaseColorTexture.Sample(MaterialSampler, Input.mUV);
+#endif
     Surface.mNormal = SafeNormal(Input.mNormal);
 
 #if defined(MACAW_PREVIEW_FLOOR)
@@ -43,6 +51,7 @@ FSurfaceMaterial ReadSurfaceMaterial(FPixelInput Input, bool IsFrontFace) {
 
 #if !defined(MACAW_UNLIT) && !defined(WORLD_NORMAL)
     Surface.mSpecularTint = SpecularColor.rgb;
+#if !defined(MACAW_MATERIAL_GRAPH)
     Surface.mEmissive = EmissiveColor.rgb;
 
     if (TextureFlags.x > 0.0f) {
@@ -68,6 +77,7 @@ FSurfaceMaterial ReadSurfaceMaterial(FPixelInput Input, bool IsFrontFace) {
         Surface.mEmissive += ReflectionTexture.SampleLevel(MaterialSampler, ReflectionUV, 0).rgb * Surface.mReflectionTint;
         Surface.mReflectionTint = 0.0f;
     }
+#endif
 #endif
 #endif
 

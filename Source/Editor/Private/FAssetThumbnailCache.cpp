@@ -20,6 +20,16 @@
 #include "CoreUObject/Reflection/Cast.h"
 #include "CoreUObject/Reflection/NewObject.h"
 #include "Engine/PrimitiveMesh.h"
+#include "Engine/FRenderTarget.h"
+#include "Engine/FSceneInterface.h"
+#include "Engine/FSceneView.h"
+#include "Engine/FSceneViewFamily.h"
+#include "Engine/UI/FWidgetDrawList.h"
+#include "Engine/UI/UProgressBar.h"
+#include "Engine/UI/UTextBlock.h"
+#include "Engine/UI/UUserWidget.h"
+#include "Engine/UI/UWidgetAsset.h"
+#include "Engine/UI/WidgetAssets.h"
 #include "PhysicsRuntime/UPhysicsAsset.h"
 #include "RenderCore/IRendererModule.h"
 
@@ -110,7 +120,7 @@ FAssetThumbnailCache::~FAssetThumbnailCache() {
 }
 
 bool FAssetThumbnailCache::Supports(Asset::EAssetType Type) {
-    return Viewer::FAssetViewer::Supports(Type) || Type == Asset::EAssetType::BlendSpace || Type == Asset::EAssetType::AnimGraph || Type == Asset::EAssetType::PhysicsAsset;
+    return Viewer::FAssetViewer::Supports(Type) || Type == Asset::EAssetType::BlendSpace || Type == Asset::EAssetType::AnimGraph || Type == Asset::EAssetType::PhysicsAsset || Type == Asset::EAssetType::Widget;
 }
 
 void FAssetThumbnailCache::BeginFrame() {
@@ -343,6 +353,49 @@ std::unique_ptr<Viewer::FViewerCapture> FAssetThumbnailCache::LoadEmbeddedThumbn
 }
 
 std::unique_ptr<Viewer::FViewerCapture> FAssetThumbnailCache::CaptureThumbnail(const FPendingThumbnail& Pending, CoreUObject::UObject* Object, Core::FString& Error) {
+	if (Pending.mType == Asset::EAssetType::Widget) {
+		const Engine::UWidgetAsset* WidgetAsset{CoreUObject::Cast<Engine::UWidgetAsset>(Object)};
+
+		if (WidgetAsset == nullptr || mRenderer == nullptr) {
+			return nullptr;
+		}
+
+		// 위젯 에셋을 실제 게임 UI 렌더러로 오프스크린 렌더링해 썸네일 생성
+		Engine::FWidgetAssetBindings Bindings{};
+		std::unique_ptr<Engine::UUserWidget> Instance{WidgetAsset->CreateUserWidget(mAssets, &Bindings)};
+
+		if (Instance == nullptr) {
+			return nullptr;
+		}
+
+		if (Bindings.mProgressBar != nullptr) {
+			Bindings.mProgressBar->SetPercentImmediate(0.65f);
+		}
+
+		if (Bindings.mPercentText != nullptr) {
+			Bindings.mPercentText->SetText("65%");
+		}
+
+		Engine::FWidgetDrawList DrawList{};
+		const float SizeFloat{static_cast<float>(ThumbnailSize)};
+		Instance->CollectDrawCommands({0.0f, 0.0f, SizeFloat, SizeFloat}, 1.0f, 0, DrawList);
+		DrawList.SortByZOrder();
+
+		std::unique_ptr<Engine::FRenderTarget> Target{mRenderer->CreateRenderTarget(ThumbnailSize, ThumbnailSize)};
+
+		if (Target == nullptr) {
+			return nullptr;
+		}
+
+		// 빈 씬이나 가짜 카메라 없이 UI 전용 패스로 썸네일을 렌더링
+		mRenderer->ClearViewportRenderTarget(Target.get());
+		mRenderer->RenderViewportUI(Target.get(), DrawList, {SizeFloat, SizeFloat});
+
+		std::unique_ptr<Asset::UTexture2D> Texture{mRenderer->CaptureRenderTarget(*Target, Error)};
+
+		return Texture != nullptr ? std::make_unique<Viewer::FViewerCapture>(std::move(Texture)) : nullptr;
+	}
+
     std::unique_ptr<Viewer::FViewerCapture> Capture{};
 
     if (Object != nullptr && BindCaptureAsset(Pending, Object, Error)) {
@@ -513,6 +566,8 @@ CoreUObject::UObject* FAssetThumbnailCache::LoadAsset(const std::filesystem::pat
         return mAssets->LoadAnimGraph(Path, Error);
     case Asset::EAssetType::PhysicsAsset:
         return mAssets->LoadPhysicsAsset(Path, Error);
+	case Asset::EAssetType::Widget:
+		return Engine::LoadWidgetAsset(*mAssets, Path, Error);
     default:
         return nullptr;
     }

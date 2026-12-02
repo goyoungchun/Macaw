@@ -19,6 +19,8 @@
 #include <functional>
 #include <memory>
 
+class dtNavMesh;
+
 namespace PhysicsRuntime {
     class FClothingSimulationNv;
 }
@@ -80,6 +82,8 @@ namespace Editor {
              * @brief 장면을 직렬화한 바이트 배열입니다.
              */
             Core::TArray<Uint8> mBytes{};
+
+            Core::TArray<std::pair<Core::FGuid, std::shared_ptr<const dtNavMesh>>> mBakedNavMeshes{};
 
             /**
              * @brief 복원할 선택 액터 GUID 목록입니다.
@@ -459,6 +463,8 @@ namespace Editor {
          */
         Engine::AActor* SpawnActorPreset(const Core::FString& Preset, const FTransform& Placement);
 
+        bool BuildNavigation();
+
         /**
          * @brief 지정한 중심과 격자 설정으로 지형과 스트리밍 영역을 실행 취소 가능한 장면 편집으로 생성합니다.
          * @param[in] Settings 지형의 중심 위치, 격자 크기, 영역 배치와 높이맵 경로입니다.
@@ -617,6 +623,9 @@ namespace Editor {
          * @return 저장하지 않은 변경이 있으면 true입니다.
          */
         bool IsSceneDirty() const;
+
+		// 에디터 카메라 이동을 제외하고 실제 씬 액터나 설정에 미저장 변경이 있는지 확인
+		bool HasUnsavedSceneEdits() const;
 
         /**
          * @brief 프로퍼티 편집을 거치지 않은 장면 변경을 수정 상태로 표시합니다.

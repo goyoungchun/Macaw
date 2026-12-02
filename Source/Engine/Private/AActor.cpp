@@ -7,9 +7,11 @@
 #include "Engine/AActor.h"
 #include "Engine/Component/UActorComponent.h"
 #include "Engine/Component/UMovementComponent.h"
+#include "Engine/Component/UPrimitiveComponent.h"
 #include "Engine/Component/USceneComponent.h"
 #include "Engine/ULevel.h"
 #include "Engine/UWorld.h"
+#include "Core/Math/FBox.h"
 #include "Core/Math/FTransform.h"
 #include "CoreUObject/FObjectRegistry.h"
 #include "CoreUObject/Reflection/Cast.h"
@@ -37,6 +39,10 @@ namespace Engine {
     Engine::UWorld* Engine::AActor::GetWorld() const {
         return mWorld;
     }
+
+	Engine::UGameInstance* Engine::AActor::GetGameInstance() const {
+		return mWorld != nullptr ? mWorld->GetGameInstance() : nullptr;
+	}
 
     /**
      * @brief 액터의 직접 외부 객체에서 Tick을 등록할 레벨을 찾습니다.
@@ -545,5 +551,50 @@ namespace Engine {
             }
         }
     }
+
+	bool Engine::AActor::IsSpatiallyLoaded() const {
+		return mIsSpatiallyLoaded;
+	}
+
+	void Engine::AActor::SetSpatiallyLoaded(bool SpatiallyLoaded) {
+		mIsSpatiallyLoaded = SpatiallyLoaded;
+	}
+
+	bool Engine::AActor::ComputeActorWorldBounds(FBox& OutBounds) const {
+		bool HasBounds{};
+
+		for (const auto& Component : mComponents) {
+			const Engine::UPrimitiveComponent* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
+
+			if (Primitive == nullptr) {
+				continue;
+			}
+
+			const FBox Bounds{Primitive->GetWorldBounds()};
+
+			if (!Bounds.mMinimum.IsFinite() || !Bounds.mMaximum.IsFinite()) {
+				continue;
+			}
+
+			if (!HasBounds) {
+				OutBounds = Bounds;
+				HasBounds = true;
+			} else {
+				OutBounds.mMinimum.x = std::min(OutBounds.mMinimum.x, Bounds.mMinimum.x);
+				OutBounds.mMinimum.y = std::min(OutBounds.mMinimum.y, Bounds.mMinimum.y);
+				OutBounds.mMinimum.z = std::min(OutBounds.mMinimum.z, Bounds.mMinimum.z);
+				OutBounds.mMaximum.x = std::max(OutBounds.mMaximum.x, Bounds.mMaximum.x);
+				OutBounds.mMaximum.y = std::max(OutBounds.mMaximum.y, Bounds.mMaximum.y);
+				OutBounds.mMaximum.z = std::max(OutBounds.mMaximum.z, Bounds.mMaximum.z);
+			}
+		}
+
+		if (!HasBounds) {
+			const FVector Location{GetActorLocation()};
+			OutBounds = FBox{Location, Location};
+		}
+
+		return HasBounds;
+	}
 
 }

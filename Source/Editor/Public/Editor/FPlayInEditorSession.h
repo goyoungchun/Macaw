@@ -170,6 +170,12 @@ namespace Editor {
 
         bool IsSimulating() const;
 
+		// 현재 실행 중인 세션에서 Eject와 Possess 전환이 가능한지 확인
+		bool CanToggleEject() const;
+
+		// PIE와 SIE 사이를 월드 재시작 없이 전환하며 Eject 시 플레이어 카메라 시점을 이어받음
+		bool ToggleEject();
+
         /**
          * @brief PIE 실행 월드의 일시정지 여부를 반환합니다.
          * @return 검사 조건을 만족하면 true, 그렇지 않으면 false입니다.

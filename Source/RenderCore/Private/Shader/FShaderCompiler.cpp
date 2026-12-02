@@ -122,6 +122,14 @@ namespace {
         std::string_view Source{EditedSource};
         if (!OverridePath.empty() && Core::FilePath::ToLower(Normalized.mSourcePath) == Core::FilePath::ToLower(OverridePath)) {
             RootDependency.mPath = Normalized.mSourcePath;
+        } else if (!Normalized.mGeneratedSource.empty()) {
+            if (!ShaderFile::Inspect(Normalized.mSourcePath, RootDependency)) {
+                Diagnostics = "Cannot inspect generated shader source: " + Core::FilePath::ToGenericUtf8(Normalized.mSourcePath);
+
+                return false;
+            }
+
+            Source = Normalized.mGeneratedSource;
         } else {
             if (!ShaderFile::Read(Normalized.mSourcePath, DiskSource, RootDependency, Diagnostics)) {
                 return false;

@@ -113,51 +113,85 @@ namespace Renderer {
         Constants.mColor = Text.mColor;
         Constants.mParameters = {mAtlas.GetDistanceRange(), static_cast<float>(mAtlas.GetWidth()), static_cast<float>(mAtlas.GetHeight()), 0.0f};
 
-        if (!mLayouts.contains(Text.mText)) {
-            if (mLayouts.size() >= 128) {
-                mLayouts.clear();
-            }
-
-            mLayouts.emplace(Text.mText, mAtlas.BuildVertices(Text.mText));
-        }
-
-        const auto& Vertices{mLayouts.at(Text.mText)};
-
-        if (Vertices.empty()) {
-            return false;
-        }
-
-        const Uint32 Count{static_cast<Uint32>(Vertices.size())};
-        Core::FString Error{};
-
-        if (!mVertices.Upload(Context, Vertices, Error)) {
-            Core::ErrorHandler::Report("Text", Error, Core::ErrorHandler::EErrorLevel::Error);
-
-            return false;
-        }
-
-        mConstants.Update(Context, Constants);
-
-        ID3D11ShaderResourceView* Atlas{mTexture->GetShaderResourceView()};
-        ID3D11SamplerState* Sampler{mSampler.Get()};
-
-        Context->IASetInputLayout(mLayout.Get());
-        Context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        mVertices.Bind(Context, 0);
-        Context->VSSetShader(mVertexShader.Get(), nullptr, 0);
-        Context->PSSetShader(mPixelShader.Get(), nullptr, 0);
-        mConstants.Bind(Context, RenderCore::EShaderStage::Vertex | RenderCore::EShaderStage::Pixel, 0);
-        Context->PSSetShaderResources(0, 1, &Atlas);
-        Context->PSSetSamplers(0, 1, &Sampler);
-        Context->Draw(Count, 0);
-        Renderer::RendererStats::Triangles.Add(Count / 3);
-
-        ID3D11ShaderResourceView* Empty{};
-
-        Context->PSSetShaderResources(0, 1, &Empty);
-
-        return true;
+		return SubmitText(Context, Text.mText, Constants);
     }
+
+	// 씬 뷰 없이 뷰포트 크기만으로 화면 공간 텍스트를 렌더링
+	bool Renderer::FTextRenderer::DrawScreenSpace(ID3D11DeviceContext* Context, const Engine::FDrawText& Text, const FVector2& ViewportSize) {
+		if (Context == nullptr || Text.mText.empty() || Text.mText.size() > 65536 || !std::isfinite(Text.mSize) || Text.mSize <= 0.0f || !Text.mPosition.IsFinite() || !Text.mScale.IsFinite() || !Text.mColor.IsFinite() || Text.mColor.w <= 0.0f || ViewportSize.x <= 0.0f || ViewportSize.y <= 0.0f) {
+			return false;
+		}
+
+		const FVector4 Clip{2.0f * Text.mPosition.x / ViewportSize.x - 1.0f, 1.0f - 2.0f * Text.mPosition.y / ViewportSize.y, Text.mPosition.z, 1.0f};
+
+		if (Clip.w <= 0.0001f || Clip.z < 0.0f || Clip.z > Clip.w) {
+			return false;
+		}
+
+		FTextConstants Constants{};
+		Constants.mTransform(0, 0) = 2.0f * Text.mSize * Text.mScale.x * Clip.w / ViewportSize.x;
+		Constants.mTransform(1, 1) = 2.0f * Text.mSize * Text.mScale.y * Clip.w / ViewportSize.y;
+		Constants.mTransform(3, 0) = Clip.x;
+		Constants.mTransform(3, 1) = Clip.y;
+		Constants.mTransform(3, 2) = Clip.z;
+		Constants.mTransform(3, 3) = Clip.w;
+		Constants.mColor = Text.mColor;
+		Constants.mParameters = {mAtlas.GetDistanceRange(), static_cast<float>(mAtlas.GetWidth()), static_cast<float>(mAtlas.GetHeight()), 0.0f};
+
+		return SubmitText(Context, Text.mText, Constants);
+	}
+
+	// 캐시된 텍스트 정점을 업로드하고 파이프라인에 제출
+	bool Renderer::FTextRenderer::SubmitText(ID3D11DeviceContext* Context, const Core::FString& Text, const FTextConstants& Constants) {
+		if (Context == nullptr || mTexture == nullptr || mVertexShader == nullptr || mPixelShader == nullptr || mLayout == nullptr) {
+			return false;
+		}
+
+		if (!mLayouts.contains(Text)) {
+			if (mLayouts.size() >= 128) {
+				mLayouts.clear();
+			}
+
+			mLayouts.emplace(Text, mAtlas.BuildVertices(Text));
+		}
+
+		const Core::TArray<Renderer::FTextVertex>& Vertices{mLayouts.at(Text)};
+
+		if (Vertices.empty()) {
+			return false;
+		}
+
+		const Uint32 Count{static_cast<Uint32>(Vertices.size())};
+		Core::FString Error{};
+
+		if (!mVertices.Upload(Context, Vertices, Error)) {
+			Core::ErrorHandler::Report("Text", Error, Core::ErrorHandler::EErrorLevel::Error);
+
+			return false;
+		}
+
+		mConstants.Update(Context, Constants);
+
+		ID3D11ShaderResourceView* Atlas{mTexture->GetShaderResourceView()};
+		ID3D11SamplerState* Sampler{mSampler.Get()};
+
+		Context->IASetInputLayout(mLayout.Get());
+		Context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		mVertices.Bind(Context, 0);
+		Context->VSSetShader(mVertexShader.Get(), nullptr, 0);
+		Context->PSSetShader(mPixelShader.Get(), nullptr, 0);
+		mConstants.Bind(Context, RenderCore::EShaderStage::Vertex | RenderCore::EShaderStage::Pixel, 0);
+		Context->PSSetShaderResources(0, 1, &Atlas);
+		Context->PSSetSamplers(0, 1, &Sampler);
+		Context->Draw(Count, 0);
+		Renderer::RendererStats::Triangles.Add(Count / 3);
+
+		ID3D11ShaderResourceView* Empty{};
+
+		Context->PSSetShaderResources(0, 1, &Empty);
+
+		return true;
+	}
 
     /**
      * @brief 아틀라스와 정점 및 상수 버퍼의 사용량을 반환합니다.

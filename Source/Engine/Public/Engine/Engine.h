@@ -253,6 +253,15 @@ namespace Engine {
          */
         Engine::FWorldContext* FindContext(Engine::FWorldHandle Handle) const;
 
+		// 컨텍스트 내부 월드를 지정한 장면으로 교체하고 이전 월드를 완전히 정리
+		bool TransitionContextToScene(Engine::FWorldContext& Context, const Core::FString& ScenePath, const Core::FString& PlayerStartTag, bool RequireActiveCamera, bool RestorePaused, Core::FString& Error);
+
+		// 점진적 로딩이 완료된 월드를 컨텍스트에 장착하고 실행 시작
+		bool CompleteLoadedSceneContext(Engine::FWorldContext& Context, std::unique_ptr<Engine::FWorldContext> LoadedContext, const Core::FString& ScenePath, const Core::FString& PlayerStartTag, bool RequireActiveCamera, bool RestorePaused, Core::FString& Error);
+
+		// 전환 실패 시 직전 씬을 다시 로드해 복구를 시도
+		bool TryRestorePreviousScene(Engine::FWorldContext& Context, Engine::EWorldType WorldType, const Core::FString& PreviousScenePath);
+
         /**
          * @brief 필요한 렌더 장면을 준비하고 컨텍스트를 빈 슬롯에 인수합니다.
          * @param[in] Context 엔진이 단독 소유권을 넘겨받을 컨텍스트입니다.
@@ -296,6 +305,9 @@ namespace Engine {
          * @brief 월드 교체 시 증가하는 컨텍스트 세대입니다.
          */
         Uint64 mWorldGeneration{};
+
+		// 프레임당 한 번씩 증가하는 엔진 틱 카운터
+		Uint64 mFrameStepCounter{};
 
         /**
          * @brief 초기화가 완료되어 월드를 생성할 수 있는지 나타냅니다.

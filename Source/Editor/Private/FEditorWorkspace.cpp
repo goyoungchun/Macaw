@@ -55,7 +55,7 @@ void FEditorWorkspace::SetLayoutVersion(Uint32 Version) {
 }
 
 void FEditorWorkspace::BuildLayout() {
-    constexpr Uint32 CurrentLayout{5};
+    constexpr Uint32 CurrentLayout{6};
     const float Scale{mUIScale.GetScale()};
     const bool Upgrade{mLayoutVersion < CurrentLayout};
 

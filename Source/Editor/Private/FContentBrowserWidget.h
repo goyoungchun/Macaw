@@ -267,6 +267,9 @@ namespace Editor {
          */
         void CreateParticleSystem();
 
+		// 현재 폴더에 기본 로딩 화면 구성을 가진 위젯 UI 에셋 생성
+		void CreateWidgetAsset();
+
         void CreateLuaScript();
 
     private:

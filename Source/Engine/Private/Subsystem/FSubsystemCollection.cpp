@@ -1,4 +1,6 @@
 #include "Engine/Subsystem/FSubsystemCollection.h"
+#include "Engine/Subsystem/UGameInstanceSubsystem.h"
+#include "Engine/Subsystem/UWorldSubsystem.h"
 #include "Core/Base/ErrorHandler.h"
 #include "CoreUObject/Reflection/Cast.h"
 #include "CoreUObject/Reflection/FReflectionRegistry.h"
@@ -53,6 +55,38 @@ namespace Engine {
         mDeinitializing = false;
         mInitialized = false;
     }
+
+	void FSubsystemCollection::NotifyWorldBeginPlay() {
+		for (const auto& Subsystem : mSubsystems) {
+			if (Engine::UWorldSubsystem* WorldSubsystem{CoreUObject::Cast<Engine::UWorldSubsystem>(Subsystem.get())}) {
+				WorldSubsystem->OnWorldBeginPlay();
+			}
+		}
+	}
+
+	void FSubsystemCollection::NotifyWorldChanged(Engine::UWorld* PreviousWorld, Engine::UWorld* NextWorld) {
+		for (const auto& Subsystem : mSubsystems) {
+			if (Engine::UGameInstanceSubsystem* GameInstanceSubsystem{CoreUObject::Cast<Engine::UGameInstanceSubsystem>(Subsystem.get())}) {
+				GameInstanceSubsystem->OnWorldChanged(PreviousWorld, NextWorld);
+			}
+		}
+	}
+
+	void FSubsystemCollection::TickGameInstanceSubsystems(float DeltaTime) {
+		for (const auto& Subsystem : mSubsystems) {
+			if (Engine::UGameInstanceSubsystem* GameInstanceSubsystem{CoreUObject::Cast<Engine::UGameInstanceSubsystem>(Subsystem.get())}) {
+				GameInstanceSubsystem->Tick(DeltaTime);
+			}
+		}
+	}
+
+	void FSubsystemCollection::TickWorldSubsystems(float DeltaTime) {
+		for (const auto& Subsystem : mSubsystems) {
+			if (Engine::UWorldSubsystem* WorldSubsystem{CoreUObject::Cast<Engine::UWorldSubsystem>(Subsystem.get())}) {
+				WorldSubsystem->Tick(DeltaTime);
+			}
+		}
+	}
 
     Engine::USubsystem* FSubsystemCollection::Find(const CoreUObject::UClass* Class) const {
         const auto Found{std::ranges::find_if(mSubsystems, [Class](const auto& Subsystem) {

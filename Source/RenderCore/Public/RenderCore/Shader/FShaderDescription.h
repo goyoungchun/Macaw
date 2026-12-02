@@ -86,6 +86,8 @@ namespace RenderCore {
 
         /** @brief 픽셀 진입점에 삽입할 ApplyMacawPixelCoverage(float2) 함수의 include 경로입니다. */
         std::filesystem::path mPixelCoverageInclude{};
+
+        Core::FString mGeneratedSource{};
     };
 
 }

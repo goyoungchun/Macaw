@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <utility>
 
 namespace Asset {
 
@@ -47,6 +48,72 @@ namespace Asset {
      * @brief 기본 소멸자이며, GPU 상수 버퍼는 ComPtr 멤버가 해제합니다.
      */
     Asset::UMaterial::~UMaterial() = default;
+
+    const std::optional<Asset::FMaterialGraph>& Asset::UMaterial::GetMaterialGraph() const {
+        return mMaterialGraph;
+    }
+
+    const Asset::FMaterialGraphProgram& Asset::UMaterial::GetMaterialGraphProgram() const {
+        return mMaterialGraphProgram;
+    }
+
+    bool Asset::UMaterial::SetMaterialGraph(const std::optional<Asset::FMaterialGraph>& Graph, Asset::FAssetManager& Assets, Core::FString& Error, Uint32& ErrorExpression) {
+        Asset::FMaterialGraphProgram Program{};
+        decltype(mGraphTextures) Textures{};
+        Error.clear();
+        ErrorExpression = Asset::FMaterialGraph::OutputId;
+
+        if (Graph) {
+            if (!Graph->Build(Program, Error, ErrorExpression)) {
+                return false;
+            }
+
+            for (Index_t Index{}; Index < Program.mTextures.size(); ++Index) {
+                const Core::FGuid& Guid{Program.mTextures[Index]};
+
+                if (Guid.IsValid()) {
+                    Asset::UTexture2D* Texture{Assets.LoadTextureByGuid(Guid, Error)};
+
+                    if (Texture == nullptr) {
+                        ErrorExpression = Program.mTextureExpressions[Index];
+                        Error = "Cannot resolve graph texture " + Guid.ToString() + ": " + Error;
+
+                        return false;
+                    }
+
+                    Textures[Index] = Texture;
+                }
+            }
+        }
+
+        const Asset::EBlendMode PreviousBlendMode{GetBlendMode()};
+        mGraphParametersDirty = mGraphParametersDirty || Program.mParameters != mMaterialGraphProgram.mParameters;
+        mMaterialGraph = Graph;
+        mMaterialGraphProgram = std::move(Program);
+        mGraphTextures = std::move(Textures);
+
+        if (PreviousBlendMode != GetBlendMode()) {
+            mBlendModeRevision = Core::FRevision::Next();
+        }
+
+        return true;
+    }
+
+    void Asset::UMaterial::BindMaterialGraph(ID3D11DeviceContext* Context, ID3D11ShaderResourceView* DefaultTexture) const {
+        Core::TStaticArray<ID3D11ShaderResourceView*, Asset::FMaterialGraph::MaxTextures> Views{};
+
+        for (Index_t Index{}; Index < mMaterialGraphProgram.mTextures.size(); ++Index) {
+            Views[Index] = mGraphTextures[Index] != nullptr ? mGraphTextures[Index]->GetShaderResourceView() : DefaultTexture;
+        }
+
+        Context->PSSetShaderResources(Asset::FMaterialGraph::TextureSlot, static_cast<UINT>(Views.size()), Views.data());
+
+        if (mMaterialGraphProgram.mParameters.empty()) {
+            decltype(mGraphParameters)::Unbind(Context, RenderCore::EShaderStage::Pixel, Asset::FMaterialGraph::ParameterSlot);
+        } else {
+            mGraphParameters.Bind(Context, RenderCore::EShaderStage::Pixel, Asset::FMaterialGraph::ParameterSlot);
+        }
+    }
 
     /**
      * @brief 머티리얼의 셰이더 객체 참조를 반환합니다.
@@ -110,6 +177,10 @@ namespace Asset {
     }
 
     Asset::EBlendMode Asset::UMaterial::GetBlendMode() const {
+        if (mMaterialGraph) {
+            return Asset::EBlendMode::Opaque;
+        }
+
         return mBlendMode == Asset::EBlendMode::Opaque && mBaseColor.w != 1.0f ? Asset::EBlendMode::Translucent : mBlendMode;
     }
 
@@ -159,7 +230,7 @@ namespace Asset {
      * @brief 머티리얼이 양면 렌더링을 사용하는지 반환합니다.
      */
     bool Asset::UMaterial::IsTwoSided() const {
-        return mTwoSided;
+        return mMaterialGraph ? mMaterialGraph->mTwoSided : mTwoSided;
     }
 
     /**
@@ -167,6 +238,10 @@ namespace Asset {
      */
     bool Asset::UMaterial::SetTwoSided(bool TwoSided) {
         mTwoSided = TwoSided;
+
+        if (mMaterialGraph) {
+            mMaterialGraph->mTwoSided = TwoSided;
+        }
 
         return true;
     }
@@ -183,6 +258,10 @@ namespace Asset {
      */
     bool Asset::UMaterial::ResolveTexture(Asset::FAssetManager& Assets, Core::FString& Error) {
         Error.clear();
+
+        if (mMaterialGraph) {
+            return true;
+        }
 
         Asset::UTexture2D* BaseTexture{mBaseColorTexturePath.empty() ? nullptr : Assets.LoadTexture(Core::FilePath::FromUtf8(mBaseColorTexturePath), Error)};
 
@@ -229,16 +308,49 @@ namespace Asset {
      * @brief 필요한 GPU 자원을 생성하거나 변경된 상수를 업로드합니다.
      */
     bool Asset::UMaterial::CreateResources(ID3D11Device* Device, ID3D11DeviceContext* Context) {
-        if (Device == nullptr || Context == nullptr || (!mBaseColorTexturePath.empty() && mBaseColorTexture == nullptr) || (mBaseColorTexture != nullptr && !mBaseColorTexture->CreateResources(Device)) || (!mNormalMapTexturePath.empty() && mNormalMapTexture == nullptr) || (mNormalMapTexture != nullptr && !mNormalMapTexture->CreateResources(Device))) {
+        if (Device == nullptr || Context == nullptr) {
             return false;
         }
 
-        const Core::TStaticArray<Asset::UTexture2D*, 3> Textures{mSpecularTexture, mEmissiveTexture, mReflectionTexture};
-        const Core::TStaticArray<const Core::FString*, 3> Paths{&mSpecularTexturePath, &mEmissiveTexturePath, &mReflectionTexturePath};
+        if (mMaterialGraph) {
+            for (const auto& Texture : mGraphTextures) {
+                if (Texture != nullptr && (!Texture->CreateResources(Device) || Texture->GetShaderResourceView() == nullptr)) {
+                    return false;
+                }
+            }
 
-        for (Index_t Index{}; Index < Textures.size(); ++Index) {
-            if ((!Paths[Index]->empty() && Textures[Index] == nullptr) || (Textures[Index] != nullptr && !Textures[Index]->CreateResources(Device))) {
+            if (!mMaterialGraphProgram.mParameters.empty()) {
+                const bool Created{mGraphParameters.IsCreated()};
+                Core::FString Error{};
+
+                if (!mGraphParameters.Create(Device, Error)) {
+                    return false;
+                }
+
+                if (!Created || mGraphParametersDirty) {
+                    Core::TStaticArray<float, Asset::FMaterialGraph::MaxParameters * 4> Values{};
+
+                    for (Index_t Index{}; Index < mMaterialGraphProgram.mParameters.size(); ++Index) {
+                        const auto Value{mMaterialGraphProgram.mParameters[Index].ToArray()};
+                        std::copy(Value.begin(), Value.end(), Values.begin() + Index * 4);
+                    }
+
+                    mGraphParameters.Update(Context, Values);
+                    mGraphParametersDirty = false;
+                }
+            }
+        } else {
+            if ((!mBaseColorTexturePath.empty() && mBaseColorTexture == nullptr) || (mBaseColorTexture != nullptr && !mBaseColorTexture->CreateResources(Device)) || (!mNormalMapTexturePath.empty() && mNormalMapTexture == nullptr) || (mNormalMapTexture != nullptr && !mNormalMapTexture->CreateResources(Device))) {
                 return false;
+            }
+
+            const Core::TStaticArray<Asset::UTexture2D*, 3> Textures{mSpecularTexture, mEmissiveTexture, mReflectionTexture};
+            const Core::TStaticArray<const Core::FString*, 3> Paths{&mSpecularTexturePath, &mEmissiveTexturePath, &mReflectionTexturePath};
+
+            for (Index_t Index{}; Index < Textures.size(); ++Index) {
+                if ((!Paths[Index]->empty() && Textures[Index] == nullptr) || (Textures[Index] != nullptr && !Textures[Index]->CreateResources(Device))) {
+                    return false;
+                }
             }
         }
 
@@ -265,7 +377,9 @@ namespace Asset {
      */
     void Asset::UMaterial::ReleaseResources() {
         mConstantBuffer.Reset();
+        mGraphParameters.Reset();
         mConstantsDirty = true;
+        mGraphParametersDirty = true;
     }
 
     /**

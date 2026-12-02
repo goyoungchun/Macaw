@@ -56,6 +56,10 @@ struct FCanvasView {
     InspectorFlags mFlags{};
     bool mHovered{};
     int mVisibleChannel{-1};
+    int mChannelCount{4};
+    float mValueScale{1.0f};
+    float mValueOffset{};
+    bool mSrgbTexture{};
 };
 
 struct FPixelSample {

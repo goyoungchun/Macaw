@@ -13,6 +13,8 @@
 
 namespace Engine {
 
+    class ULandscapeHeightfieldCollisionComponent;
+
     /** @brief 지형 타일 컴포넌트와 공유 높이맵 텍스처를 관리하는 기반 액터입니다. */
     UCLASS(Abstract)
     class ALandscapeProxy : public Engine::APartitionActor {
@@ -33,17 +35,27 @@ namespace Engine {
          * @return 기본 루트 컴포넌트를 추가했으면 true입니다.
          */
         bool InitializeDefaultComponents() override;
+        bool RemoveComponent(Engine::UActorComponent* Component) override;
 
         /**
-         * @brief 액터에 연결된 컴포넌트 중 지형 타일을 수집합니다.
+         * @brief 프록시에 등록된 지형 타일을 조회합니다.
          * @return 지형 컴포넌트의 비소유 객체 참조 목록입니다.
          */
         Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeComponent>> GetLandscapeComponents() const;
+        Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeHeightfieldCollisionComponent>> GetCollisionComponents() const;
 
     private:
         friend class ALandscape; ///< 빌드 설정을 새 스트리밍 프록시에 복사합니다.
         friend class ALandscapeStreamingProxy; ///< 스트리밍 프록시가 기반 액터의 높이맵 관리에 접근할 수 있게 합니다.
         friend class ULandscapeComponent; ///< 타일 컴포넌트가 텍스처 영역을 획득하고 해제할 수 있게 합니다.
+        friend class ULandscapeHeightfieldCollisionComponent;
+
+        bool CreateCollisionComponent(Engine::ULandscapeComponent& Tile);
+
+        void RegisterLandscapeComponent(Engine::ULandscapeComponent& Tile);
+        void UnregisterLandscapeComponent(Engine::ULandscapeComponent& Tile);
+        void RegisterCollisionComponent(Engine::ULandscapeHeightfieldCollisionComponent& Collision);
+        void UnregisterCollisionComponent(Engine::ULandscapeHeightfieldCollisionComponent& Collision);
 
         /**
          * @brief 지정한 타일을 포함하는 높이맵 페이지를 재사용하거나 생성합니다.
@@ -72,6 +84,8 @@ namespace Engine {
         UPROPERTY(Serialize)
         bool mSetCollisionTessFlag{true}; ///< 이 프록시의 PhysX 충돌 쿼드에 사용할 대각선 방향입니다.
 
+        Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeComponent>> mLandscapeComponents{};
+        Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeHeightfieldCollisionComponent>> mCollisionComponents{};
         Core::TArray<FHeightmapTexture> mHeightmaps{}; ///< 프록시의 타일들이 공유하는 높이맵 페이지 목록입니다.
     };
 

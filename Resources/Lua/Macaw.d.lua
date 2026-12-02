@@ -129,6 +129,17 @@ RaycastHit = {}
 ---@field Owner MacawActor
 Component = {}
 
+PathFollowingStatus = {
+    Idle = 0,
+    Moving = 1,
+    Arrived = 2,
+    Blocked = 3,
+}
+
+function Component:RequestPathMove(Goal) end
+function Component:AdvancePathMove(DeltaTime) end
+function Component:CancelPathMove() end
+
 ---@alias MacawSkeletalMeshComponent MacawComponent
 SkeletalMeshComponent = Component
 

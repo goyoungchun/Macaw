@@ -23,6 +23,9 @@
 #include "Editor/FEditorContext.h"
 #include "Editor/FEditorViewport.h"
 #include "Editor/FPlayInEditorSession.h"
+#include "CoreUObject/Reflection/FReflectionRegistry.h"
+#include "CoreUObject/Reflection/UClass.h"
+#include "Engine/AGameMode.h"
 #include "Engine/FProject.h"
 #include "Platform/Window.h"
 #include "RenderCore/IRendererModule.h"
@@ -47,7 +50,7 @@ namespace {
     /**
      * @brief 뷰포트 설정 UI와 직렬화에서 공유하는 표시 이름·ShowFlag 멤버 포인터 목록입니다.
      */
-    const Core::TStaticArray<std::pair<const char*, bool Engine::FEngineShowFlags::*>, 15> ShowOptions{{{"Primitives", &Engine::FEngineShowFlags::mPrimitives},
+    const Core::TStaticArray<std::pair<const char*, bool Engine::FEngineShowFlags::*>, 17> ShowOptions{{{"Primitives", &Engine::FEngineShowFlags::mPrimitives},
         {"Sprites", &Engine::FEngineShowFlags::mSprites},
         {"Text", &Engine::FEngineShowFlags::mText},
         {"Shadows", &Engine::FEngineShowFlags::mShadows},
@@ -60,6 +63,8 @@ namespace {
         {"Light Visualizers", &Engine::FEngineShowFlags::mLightVisualizers},
         {"Bounds", &Engine::FEngineShowFlags::mBounds},
         {"Collision", &Engine::FEngineShowFlags::mCollision},
+        {"Navigation", &Engine::FEngineShowFlags::mNavigation},
+        {"Movement Paths", &Engine::FEngineShowFlags::mMovementPaths},
         {"Grid", &Engine::FEngineShowFlags::mGrid},
         {"Axes", &Engine::FEngineShowFlags::mAxes}}};
 
@@ -1179,6 +1184,63 @@ void FEditorSettings::DrawProjectSettings() {
     DrawWidget("Content Path");
     DrawWidget("Save Startup Scene");
     ImGui::EndDisabled();
+	ImGui::SeparatorText("Maps & Modes");
+	ImGui::BeginDisabled(!mContext->CanEditWorld());
+
+	// 리플렉션에 등록된 생성 가능한 게임 모드 클래스 목록 수집
+	Core::TArray<Core::FString> GameModeClasses{};
+
+	if (const CoreUObject::UClass* BaseClass{Engine::AGameMode::StaticClass()}) {
+		if (BaseClass->CanCreate()) {
+			GameModeClasses.push_back(BaseClass->GetName());
+		}
+
+		const Core::TArray<const CoreUObject::UClass*> Derived{CoreUObject::FReflectionRegistry::GetDerivedClasses(BaseClass)};
+
+		for (const CoreUObject::UClass* Class : Derived) {
+			if (Class != nullptr && Class->CanCreate()) {
+				GameModeClasses.push_back(Class->GetName());
+			}
+		}
+
+		std::sort(GameModeClasses.begin(), GameModeClasses.end());
+	}
+
+	const Core::FString& CurrentDefaultGameMode{Project.GetDefaultGameMode()};
+	const char* DefaultGameModePreview{CurrentDefaultGameMode.empty() ? "None" : CurrentDefaultGameMode.c_str()};
+
+	if (ImGui::BeginCombo("Default GameMode", DefaultGameModePreview)) {
+		const bool NoneSelected{CurrentDefaultGameMode.empty()};
+
+		if (ImGui::Selectable("None", NoneSelected) && !CurrentDefaultGameMode.empty()) {
+			Core::FString Error{};
+
+			mSettingsStatus = Project.SetDefaultGameMode({}, Error) ? "Default GameMode saved" : Error;
+		}
+
+		if (NoneSelected) {
+			ImGui::SetItemDefaultFocus();
+		}
+
+		for (const Core::FString& Option : GameModeClasses) {
+			const bool Selected{CurrentDefaultGameMode == Option};
+
+			if (ImGui::Selectable(Option.c_str(), Selected) && CurrentDefaultGameMode != Option) {
+				Core::FString Error{};
+
+				mSettingsStatus = Project.SetDefaultGameMode(Option, Error) ? "Default GameMode saved" : Error;
+			}
+
+			if (Selected) {
+				ImGui::SetItemDefaultFocus();
+			}
+		}
+
+		ImGui::EndCombo();
+	}
+
+	ImGui::TextWrapped("Used when a scene has no placed GameMode actor and World Settings GameMode Override is None.");
+	ImGui::EndDisabled();
     ImGui::SeparatorText("Rendering");
 
     if (ImGui::Combo("Shading Path", &ShadingPath, ShadingPaths, static_cast<int>(std::size(ShadingPaths)))) {

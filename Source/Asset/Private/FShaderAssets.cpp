@@ -107,6 +107,18 @@ std::filesystem::path FAssetManager::FindAssetPath(const Core::FGuid& Guid, Core
     return Found->second;
 }
 
+UTexture2D* FAssetManager::LoadTextureByGuid(const Core::FGuid& Guid, Core::FString& Error) {
+    Error.clear();
+
+    for (const auto& Entry : mTextures) {
+        if (Entry.second->GetGuid() == Guid) {
+            return Entry.second.get();
+        }
+    }
+
+    return static_cast<UTexture2D*>(LoadAsset(Guid, Error, UTexture2D::StaticClass()));
+}
+
 CoreUObject::UObject* FAssetManager::LoadAsset(const Core::FGuid& Guid, Core::FString& Error, const CoreUObject::UClass* ExpectedClass) {
     Error.clear();
 

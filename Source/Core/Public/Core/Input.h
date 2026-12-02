@@ -272,6 +272,9 @@ namespace Core {
          */
         F1 = 0x70,
 
+		// PIE와 SIE 사이의 카메라 분리 및 빙의 전환 키
+		F8 = 0x77,
+
         /**
          * @brief 왼쪽 Shift 키입니다.
          */

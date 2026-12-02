@@ -23,10 +23,10 @@ namespace Editor {
         return Engine != nullptr && Engine->GetPlaySession()->Start(Input);
     }
 
-    bool ULevelEditorSubsystem::RequestSimulate() {
-        auto* Engine{GetEditorEngine()};
-        return Engine != nullptr && Engine->GetPlaySession()->Start(nullptr, Editor::FPlayInEditorSession::EMode::Simulate);
-    }
+	bool ULevelEditorSubsystem::RequestSimulate(Core::FInput* Input) {
+		Editor::UEditorEngine* Engine{GetEditorEngine()};
+		return Engine != nullptr && Engine->GetPlaySession()->Start(Input, Editor::FPlayInEditorSession::EMode::Simulate);
+	}
 
     bool ULevelEditorSubsystem::RequestStop() {
         auto* Engine{GetEditorEngine()};

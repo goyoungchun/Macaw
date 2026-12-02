@@ -42,6 +42,7 @@ namespace Engine {
          */
         float mThickness{1.0f};
         float mOpacity{1.0f};
+        bool mDepthWrite{true};
     };
 
 }

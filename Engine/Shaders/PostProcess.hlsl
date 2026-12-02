@@ -287,5 +287,37 @@ float4 PixelMain(FVertexOutput Input) : SV_TARGET {
         return float4(EnabledWeights.x, 1.0f - max(Weights.x, Weights.y), EnabledWeights.y, 1.0f);
     }
 
+	// 월드 좌표를 격자 셀로 투영해 셀별 고유 색상과 경계선을 합성
+	if (Settings.x == 5.0f) {
+		if (Depth >= 1.0f) {
+			return float4(0.065f, 0.078f, 0.10f, 1.0f);
+		}
+
+		float3 WorldPos = {ReconstructWorld(Input.mUV, Depth)};
+		float CellSize = {max(FogParameters.z, 4.0f)};
+		float2 LocalXY = {(WorldPos.xy - FogParameters.xy) / CellSize};
+		int2 Cell = {int2(floor(LocalXY))};
+
+		uint Hash = {((uint)Cell.x * 73856093u) ^ ((uint)Cell.y * 19349663u)};
+		Hash = (Hash ^ (Hash >> 13)) * 1274126177u;
+		float Hue = {frac((float)(Hash & 0xFFFFu) / 65535.0f)};
+		float Sat = {0.62f + 0.25f * frac((float)((Hash >> 16) & 0xFFu) / 255.0f)};
+		float Val = {0.78f + 0.18f * frac((float)((Hash >> 24) & 0xFFu) / 255.0f)};
+		float3 K = {float3(1.0f, 2.0f / 3.0f, 1.0f / 3.0f)};
+		float3 P = {abs(frac(Hue.xxx + K.xyz) * 6.0f - 3.0f)};
+		float3 CellColor = {Val * lerp(K.xxx, saturate(P - K.xxx), Sat)};
+
+		float2 CellFrac = {frac(LocalXY)};
+		float2 EdgeDist = {min(CellFrac, 1.0f - CellFrac) * CellSize};
+		float BorderWidth = {max(CellSize * 0.012f, 0.35f)};
+		float BorderMask = {1.0f - smoothstep(0.0f, BorderWidth, min(EdgeDist.x, EdgeDist.y))};
+
+		float Shade = {saturate(Luminance(LinearToSRGB(Color.rgb)) * 0.85f + 0.30f)};
+		float3 Tinted = {CellColor * Shade};
+		float3 FinalColor = {lerp(Tinted, float3(0.04f, 0.04f, 0.06f), BorderMask * 0.85f)};
+
+		return float4(FinalColor, 1.0f);
+	}
+
     return Settings.y == 1.0f ? float4(LinearToSRGB(Color.rgb), Color.a) : Color;
 }

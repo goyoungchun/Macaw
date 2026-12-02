@@ -8,6 +8,7 @@
 
 #include "Core/Literals/QuantityTypes.h"
 #include "Core/Math/FBox.h"
+#include "CoreUObject/TObjectRef.h"
 #include "Engine/Component/UPrimitiveComponent.h"
 #include "Engine/Landscape/FLandscapeHeightmapRegion.h"
 #include "Engine/Landscape/FLandscapeSection.h"
@@ -19,12 +20,16 @@ namespace Engine {
 
     inline constexpr Core::FLength LandscapeQuadSize{Core::FLength::FromBase(1.0f)}; ///< 로컬 지형 쿼드 한 변의 길이이며 1미터입니다.
 
+    class ULandscapeHeightfieldCollisionComponent;
     class ULandscapeSubsystem;
 
     /** @brief 타일 좌표와 높이맵 영역을 바탕으로 지형 한 조각을 배치하고 씬에 제출합니다. */
     UCLASS()
     class ULandscapeComponent final : public Engine::UPrimitiveComponent {
         GENERATED_BODY()
+
+    public:
+        ULandscapeComponent();
 
     public:
         /**
@@ -65,8 +70,7 @@ namespace Engine {
          */
         bool ShouldCreateRenderState() const override;
 
-        /** @brief 물리 바디 생성에 사용할 타일의 런타임 충돌 데이터를 반환합니다. */
-        const PhysicsRuntime::UBodySetup* GetBodySetup() const override;
+        Engine::ULandscapeHeightfieldCollisionComponent* GetCollisionComponent() const;
 
         /**
          * @brief 타일을 변형하는 높이맵 샘플 범위를 조회합니다.
@@ -128,14 +132,12 @@ namespace Engine {
 
     private:
         friend class ALandscapeStreamingProxy; ///< 프록시가 영역 원점 변경 후 소유 타일을 재배치할 수 있게 합니다.
+        friend class ULandscapeHeightfieldCollisionComponent;
 
         /** @brief 렌더 격자를 확보하고 타일 배치와 월드 지형 인덱스를 갱신합니다. */
         void OnRegister() override;
         /** @brief 월드 인덱스에서 타일을 제거하고 높이맵과 격자 참조를 해제합니다. */
         void OnUnregister() override;
-        bool ShouldCreatePhysicsState() const override;
-        void OnCreatePhysicsState() override;
-        void OnDestroyPhysicsState() override;
         /**
          * @brief 타일을 기존 좌표에서 제거하고 새 좌표로 배치하고 등록합니다.
          * @param[in] X 새 X 타일 좌표입니다.
@@ -148,8 +150,8 @@ namespace Engine {
          * @return 월드가 소유하는 서브시스템의 비소유 주소입니다. 조회할 수 없으면 nullptr입니다.
          */
         Engine::ULandscapeSubsystem* GetLandscapeSubsystem() const;
-        /** @brief 타일을 갱신합니다. 최초 등록에서는 기반 클래스가 물리 상태를 만듭니다. */
-        void UpdateTile(bool RefreshPhysics = true);
+        /** @brief 타일의 높이맵과 배치를 갱신합니다. */
+        void UpdateTile();
         /** @brief 홀 마스크를 검증하고 원본 해상도의 피킹 격자를 준비합니다. */
         bool BuildPickingGrid(const Core::TArray<Uint8>& QuadHoleMasks, std::shared_ptr<Asset::UStaticMesh>& Grid) const;
         /** @brief 필요하면 프록시 루트에 부착하고 영역 원점을 기준으로 타일을 배치합니다. */
@@ -174,7 +176,7 @@ namespace Engine {
         std::shared_ptr<Asset::UStaticMesh> mBaseGrid{}; ///< 원본 격자와 타일 전체 경계를 유지합니다.
         std::shared_ptr<Asset::UStaticMesh> mGrid{}; ///< 원본 해상도에서 피킹에 사용하는 홀 필터링 격자입니다.
         Engine::FLandscapeHeightmapRegion mHeightmapRegion{}; ///< 높이맵 텍스처에서 이 타일이 읽는 영역입니다.
-        std::shared_ptr<PhysicsRuntime::UBodySetup> mBodySetup{}; ///< 물리 상태가 사용하는 타일 충돌 데이터입니다.
+        CoreUObject::TObjectRef<Engine::ULandscapeHeightfieldCollisionComponent> mCollisionComponent{};
         FBox mLocalBounds{}; ///< 높이맵을 적용한 타일의 로컬 경계 상자입니다.
     };
 

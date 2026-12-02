@@ -132,6 +132,12 @@ namespace Asset {
         void SetAssetSavedHandler(std::function<void(const std::filesystem::path&, Asset::EAssetType)> Handler);
         bool MigrateAsset(const std::filesystem::path& Path, Core::FString& Error);
 
+		// 단일 월드 전환 시 이전 맵의 에셋 캐시와 은퇴 목록을 비워 피크 메모리를 낮춤
+		void ReleaseLevelCaches();
+
+		// 활성 월드에서 참조하지 않는 정적 및 스켈레탈 메시 캐시만 선택 회수
+		Uint32 PruneUnusedMeshes(const Core::TArray<const CoreUObject::UObject*>& ActiveMeshAssets);
+
         /**
          * @brief 이 관리자가 보유한 메시의 경로를 조회합니다.
          * @param Mesh 조회할 메시의 비소유 주소입니다.
@@ -250,6 +256,7 @@ namespace Asset {
          * @return 캐시된 에셋의 비소유 주소이며, 로드에 실패하면 nullptr입니다.
          */
         Asset::UTexture2D* LoadTexture(const std::filesystem::path& Path, Core::FString& Error);
+        Asset::UTexture2D* LoadTextureByGuid(const Core::FGuid& Guid, Core::FString& Error);
 
         /**
          * @brief 노멀 맵을 선형 색상으로 로드하고 전용 캐시에 보관합니다.

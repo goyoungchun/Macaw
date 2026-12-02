@@ -20,6 +20,7 @@
 #include "Engine/FDrawLine.h"
 #include "Engine/FPrimitiveDrawInterface.h"
 #include "Engine/FSceneViewFamily.h"
+#include "Engine/UI/FWidgetDrawList.h"
 #include "Engine/EPrimitiveType.h"
 #include "RenderCore/FRenderStats.h"
 #include "FObjectConstants.h"
@@ -38,7 +39,9 @@
 #include "FDecalPass.h"
 #include "FDeferredLightingPass.h"
 #include "FMaterialPipeline.h"
+#include "MaterialGraphShader.h"
 #include "FVertexFactory.h"
+#include "FGameUIRenderer.h"
 #include "FShaderInstance.h"
 #include "FLightingResources.h"
 #include "FShadowResources.h"
@@ -77,6 +80,13 @@ namespace Renderer {
          * @brief 기즈모의 월드 행렬 변환과 조명 없는 RGBA 출력을 수행하는 내장 HLSL 소스입니다.
          */
         constexpr char GizmoShader[]{"Gizmo.hlsl"};
+
+        void UnbindMaterialGraph(ID3D11DeviceContext* Context) {
+            Core::TStaticArray<ID3D11ShaderResourceView*, Asset::FMaterialGraph::MaxTextures> Resources{};
+            ID3D11Buffer* Parameters{};
+            Context->PSSetShaderResources(Asset::FMaterialGraph::TextureSlot, static_cast<UINT>(Resources.size()), Resources.data());
+            Context->PSSetConstantBuffers(Asset::FMaterialGraph::ParameterSlot, 1, &Parameters);
+        }
 
     }
 
@@ -213,6 +223,7 @@ namespace Renderer {
         mEditorMeshes = {};
         mLineVertices = Core::TArray<Renderer::FLineVertex>{};
         mTextRenderer.reset();
+		mGameUIRenderer.reset();
         mSpriteRenderer.reset();
         mParticleRenderer.reset();
         mPostProcessResources.reset();
@@ -227,6 +238,7 @@ namespace Renderer {
         mLandscapeLodBuffer.Reset();
         mLineViewBuffer.Reset();
         mLineBuffer.Reset();
+        mTriangleBuffer.Reset();
         mMeshInstanceBuffer.Reset();
 
         mShadowDepthPass.reset();
@@ -247,6 +259,8 @@ namespace Renderer {
         mLineVertexShader.Reset();
         mLinePixelShader.Reset();
         mLineLayout.Reset();
+        mTriangleVertexShader.Reset();
+        mTriangleLayout.Reset();
 
         mGizmoVertexShader.Reset();
         mGizmoPixelShader.Reset();
@@ -494,7 +508,7 @@ namespace Renderer {
         const bool ShowDecals{!Visualization || Family.mViewMode == Engine::EViewMode::WorldNormal || Family.mViewMode == Engine::EViewMode::BaseColor || Family.mViewMode == Engine::EViewMode::BaseColorAlpha};
         const bool DrawDecals{!mForwardShading && Family.mShowFlags.mPrimitives && !Scene->GetDecals().empty() && ShowDecals && Family.mViewMode != Engine::EViewMode::Wireframe};
         const bool MarkDecalReceivers{DrawDecals || Family.mViewMode == Engine::EViewMode::SceneStencil};
-        const bool NeedsLighting{Family.mViewMode != Engine::EViewMode::Unlit && Family.mViewMode != Engine::EViewMode::WorldNormal};
+        const bool NeedsLighting{Family.mViewMode != Engine::EViewMode::Unlit && Family.mViewMode != Engine::EViewMode::Wireframe && Family.mViewMode != Engine::EViewMode::WorldNormal};
 
         if (PhysicsBodies) {
             mContext->RSSetViewports(1, &SceneTarget.mViewport);
@@ -553,7 +567,9 @@ namespace Renderer {
         mStats.mVisiblePrimitives += Editor.mVisiblePrimitives;
 
         if (Family.mEditorElements != nullptr) {
+            DrawTriangles(Family.mEditorElements);
             DrawMeshes(Family.mEditorElements, true);
+            DrawLines(Family.mEditorElements, true, false);
             DrawLines(Family.mEditorElements, true);
         }
 
@@ -572,7 +588,9 @@ namespace Renderer {
         mStats.mDrawCalls += mTranslucencyMeshPass->RenderOverlayTexts(Family, TranslucencyParameters);
 
         mStats.mGpuBytes = Scene->GetPrimitiveCount() * sizeof(Renderer::FObjectConstants) + sizeof(FMatrix) + sizeof(Renderer::FEditorMeshConstants) + mLineBuffer.GetResourceBytes() + Target->GetResourceBytes();
+        mStats.mGpuBytes += mTriangleBuffer.GetResourceBytes();
         mStats.mGpuBytes += mTextRenderer != nullptr ? mTextRenderer->GetResourceBytes() : 0;
+		mStats.mGpuBytes += mGameUIRenderer != nullptr ? mGameUIRenderer->GetResourceBytes() : 0;
         mStats.mGpuBytes += mSpriteRenderer != nullptr ? mSpriteRenderer->GetResourceBytes() : 0;
         mStats.mGpuBytes += mParticleRenderer != nullptr ? mParticleRenderer->GetResourceBytes() : 0;
         mStats.mGpuBytes += mStats.mShadowAtlasBytes;
@@ -604,6 +622,72 @@ namespace Renderer {
         Renderer::RendererStats::PointLights.Add(mStats.mPointLights);
         Renderer::RendererStats::SpotLights.Add(mStats.mSpotLights);
     }
+
+	// 씬 렌더링을 생략할 때 뷰포트 렌더 타깃을 안전하게 초기화
+	void Renderer::FRenderer::ClearViewportRenderTarget(Engine::FRenderTarget* Target) {
+		if (mContext == nullptr || Target == nullptr) {
+			return;
+		}
+
+		Renderer::FDXRenderTarget* Native{dynamic_cast<Renderer::FDXRenderTarget*>(Target)};
+
+		if (Native == nullptr) {
+			return;
+		}
+
+		ID3D11RenderTargetView* RenderTarget{Native->GetRenderTargetView()};
+
+		if (RenderTarget == nullptr) {
+			return;
+		}
+
+		ID3D11ShaderResourceView* NullSRVs[8]{};
+		mContext->PSSetShaderResources(0u, 8u, NullSRVs);
+		mContext->OMSetRenderTargets(0u, nullptr, nullptr);
+
+		const float ClearColor[4]{0.065f, 0.078f, 0.10f, 1.0f};
+		mContext->ClearRenderTargetView(RenderTarget, ClearColor);
+
+		if (ID3D11DepthStencilView* DepthView{Native->GetDepthView()}; DepthView != nullptr) {
+			mContext->ClearDepthStencilView(DepthView, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0u);
+		}
+	}
+
+	// 후처리 완료 타깃 또는 초기화된 타깃 위에 뷰포트 UI를 독립 출력
+	void Renderer::FRenderer::RenderViewportUI(Engine::FRenderTarget* Target, const Engine::FWidgetDrawList& DrawList, const FVector2& ViewportSize) {
+		if (mDevice == nullptr || mContext == nullptr || mGameUIRenderer == nullptr || Target == nullptr || DrawList.IsEmpty() || ViewportSize.x <= 0.0f || ViewportSize.y <= 0.0f) {
+			return;
+		}
+
+		Renderer::FDXRenderTarget* Native{dynamic_cast<Renderer::FDXRenderTarget*>(Target)};
+
+		if (Native == nullptr) {
+			return;
+		}
+
+		ID3D11RenderTargetView* RenderTarget{Native->GetRenderTargetView()};
+
+		if (RenderTarget == nullptr) {
+			return;
+		}
+
+		// 이전 패스의 셰이더 리소스 바인딩을 해제해 출력 타깃 충돌을 방지
+		ID3D11ShaderResourceView* NullSRVs[8]{};
+		mContext->PSSetShaderResources(0u, 8u, NullSRVs);
+		mContext->OMSetRenderTargets(1u, &RenderTarget, nullptr);
+
+		const Uint32 UIDrawCalls{mGameUIRenderer->Render(mDevice.Get(), mContext.Get(), DrawList, ViewportSize, mTextRenderer.get(), mOverlayBlend.Get(), mDepthDisabled.Get())};
+		mStats.mDrawCalls += UIDrawCalls;
+
+		if (mStats.mGpuBytes == 0) {
+			mStats.mGpuBytes = Native->GetResourceBytes() + (mTextRenderer != nullptr ? mTextRenderer->GetResourceBytes() : 0) + mGameUIRenderer->GetResourceBytes();
+		}
+
+		mContext->PSSetShaderResources(0u, 8u, NullSRVs);
+		mContext->OMSetRenderTargets(0u, nullptr, nullptr);
+		mContext->VSSetShader(nullptr, nullptr, 0u);
+		mContext->PSSetShader(nullptr, nullptr, 0u);
+	}
 
     /**
      * @brief UI 렌더링에 사용할 백 버퍼와 뷰포트를 설정합니다.
@@ -842,6 +926,8 @@ namespace Renderer {
         Microsoft::WRL::ComPtr<ID3D11VertexShader> LineVertex{};
         Microsoft::WRL::ComPtr<ID3D11PixelShader> LinePixel{};
         Microsoft::WRL::ComPtr<ID3D11InputLayout> LineLayout{};
+        Microsoft::WRL::ComPtr<ID3D11VertexShader> TriangleVertex{};
+        Microsoft::WRL::ComPtr<ID3D11InputLayout> TriangleLayout{};
         Microsoft::WRL::ComPtr<ID3D11VertexShader> GizmoVertex{};
         Microsoft::WRL::ComPtr<ID3D11PixelShader> GizmoPixel{};
         Microsoft::WRL::ComPtr<ID3D11InputLayout> OverlayLayout{};
@@ -861,6 +947,18 @@ namespace Renderer {
         VertexCode.Reset();
         PixelCode.Reset();
 
+        if (!Compile(LineShader, "TriangleVertexMain", "vs_5_0", VertexCode)) {
+            return false;
+        }
+
+        const Core::TStaticArray<D3D11_INPUT_ELEMENT_DESC, 2> TriangleElements{{{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Engine::FDrawVertex, mPosition), D3D11_INPUT_PER_VERTEX_DATA, 0}, {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Engine::FDrawVertex, mColor), D3D11_INPUT_PER_VERTEX_DATA, 0}}};
+
+        if (FAILED(mDevice->CreateVertexShader(VertexCode->GetByteCode().data(), VertexCode->GetByteCode().size(), nullptr, TriangleVertex.GetAddressOf())) || FAILED(mDevice->CreateInputLayout(TriangleElements.data(), static_cast<UINT>(TriangleElements.size()), VertexCode->GetByteCode().data(), VertexCode->GetByteCode().size(), TriangleLayout.GetAddressOf()))) {
+            Core::ErrorHandler::Report("Renderer", "Triangle overlay pipeline allocation failed", Core::ErrorHandler::EErrorLevel::Error);
+
+            return false;
+        }
+
         if (!Compile(GizmoShader, "VertexMain", "vs_5_0", VertexCode) || !Compile(GizmoShader, "PixelMain", "ps_5_0", PixelCode)) {
             return false;
         }
@@ -876,6 +974,10 @@ namespace Renderer {
         if (!Compile("Text.hlsl", "VertexMain", "vs_5_0", VertexCode) || !Compile("Text.hlsl", "PixelMain", "ps_5_0", PixelCode) || !mTextRenderer->CreateShaders(mDevice.Get(), VertexCode->GetByteCode(), PixelCode->GetByteCode())) {
             return false;
         }
+
+		if (!Compile("GameUI.hlsl", "VertexMain", "vs_5_0", VertexCode) || !Compile("GameUI.hlsl", "PixelMain", "ps_5_0", PixelCode) || !mGameUIRenderer->CreateShaders(mDevice.Get(), VertexCode->GetByteCode(), PixelCode->GetByteCode())) {
+			return false;
+		}
 
         if (!Compile("Sprite.hlsl", "VertexMain", "vs_5_0", VertexCode) || !Compile("Sprite.hlsl", "PixelMain", "ps_5_0", PixelCode) || !mSpriteRenderer->CreateShaders(mDevice.Get(), VertexCode->GetByteCode(), PixelCode->GetByteCode())) {
             return false;
@@ -956,6 +1058,8 @@ namespace Renderer {
         mLineVertexShader = std::move(LineVertex);
         mLinePixelShader = std::move(LinePixel);
         mLineLayout = std::move(LineLayout);
+        mTriangleVertexShader = std::move(TriangleVertex);
+        mTriangleLayout = std::move(TriangleLayout);
         mGizmoVertexShader = std::move(GizmoVertex);
         mGizmoPixelShader = std::move(GizmoPixel);
         mOverlayLayout = std::move(OverlayLayout);
@@ -1006,6 +1110,7 @@ namespace Renderer {
         mOpaqueMeshPass = std::make_unique<Renderer::FOpaqueMeshPass>(*this, mDevice.Get(), mContext.Get(), mMeshes);
         mTranslucencyMeshPass = std::make_unique<Renderer::FTranslucencyMeshPass>(*this, mDevice.Get(), mContext.Get(), mMeshes);
         mTextRenderer = std::make_unique<Renderer::FTextRenderer>();
+		mGameUIRenderer = std::make_unique<Renderer::FGameUIRenderer>();
         mSpriteRenderer = std::make_unique<Renderer::FSpriteRenderer>();
         mParticleRenderer = std::make_unique<Renderer::FParticleRenderer>();
         mPostProcessResources = std::make_unique<Renderer::FPostProcessResources>();
@@ -1057,7 +1162,7 @@ namespace Renderer {
             return false;
         }
 
-        if (!mTextRenderer->Initialize(mDevice.Get(), EngineContent / "Fonts/Default.json")) {
+        if (!mTextRenderer->Initialize(mDevice.Get(), EngineContent / "Fonts/Default.json") || !mGameUIRenderer->Initialize(mDevice.Get())) {
             return false;
         }
 
@@ -1170,12 +1275,12 @@ namespace Renderer {
     /**
      * @brief 월드 선은 깊이를 기록하고 편집 오버레이 선은 깊이 검사 없이 그립니다.
      */
-    void Renderer::FRenderer::DrawLines(const Engine::FPrimitiveDrawInterface* Elements, bool DepthTest) {
+    void Renderer::FRenderer::DrawLines(const Engine::FPrimitiveDrawInterface* Elements, bool DepthTest, bool DepthWrite) {
         mContext->RSSetState(mRasterizer.Get());
         mLineVertices.clear();
 
         for (const Engine::FDrawLine& Line : Elements->GetLines()) {
-            if (Line.mDepthTest == DepthTest) {
+            if (Line.mDepthTest == DepthTest && (!DepthTest || Line.mDepthWrite == DepthWrite)) {
                 mLineVertices.emplace_back(Line);
             }
         }
@@ -1204,12 +1309,43 @@ namespace Renderer {
         mLineViewBuffer.Bind(mContext.Get(), RenderCore::EShaderStage::Vertex, 0);
         mViewBuffer.Bind(mContext.Get(), RenderCore::EShaderStage::Vertex, 1);
         mContext->OMSetBlendState(mOverlayBlend.Get(), nullptr, 0xFFFFFFFFu);
-        mContext->OMSetDepthStencilState(DepthTest ? mDepthEnabled.Get() : mDepthDisabled.Get(), 0);
+        mContext->OMSetDepthStencilState(DepthTest ? (DepthWrite ? mDepthEnabled.Get() : mDepthReadOnly.Get()) : mDepthDisabled.Get(), 0);
 
         mContext->DrawInstanced(6, Count, 0, 0);
         Renderer::RendererStats::Triangles.Add(static_cast<double>(Count) * 2.0);
         mContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
 
+        ++mStats.mDrawCalls;
+    }
+
+    void Renderer::FRenderer::DrawTriangles(const Engine::FPrimitiveDrawInterface* Elements) {
+        const auto& Vertices{Elements->GetTriangleVertices()};
+
+        if (Vertices.empty()) {
+            return;
+        }
+
+        Core::FString Error{};
+
+        if (!mTriangleBuffer.Upload(mContext.Get(), Vertices, Error)) {
+            Core::ErrorHandler::Fatal("Renderer", Error);
+
+            return;
+        }
+
+        mContext->RSSetState(mRasterizer.Get());
+        mContext->IASetInputLayout(mTriangleLayout.Get());
+        mContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        mTriangleBuffer.Bind(mContext.Get(), 0);
+        mContext->VSSetShader(mTriangleVertexShader.Get(), nullptr, 0);
+        mContext->PSSetShader(mLinePixelShader.Get(), nullptr, 0);
+        mViewBuffer.Bind(mContext.Get(), RenderCore::EShaderStage::Vertex, 1);
+        mContext->OMSetBlendState(mOverlayBlend.Get(), nullptr, 0xFFFFFFFFu);
+        mContext->OMSetDepthStencilState(mDepthReadOnly.Get(), 0);
+
+        mContext->Draw(static_cast<Uint32>(Vertices.size()), 0);
+        mContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        Renderer::RendererStats::Triangles.Add(static_cast<double>(Vertices.size() / 3));
         ++mStats.mDrawCalls;
     }
 
@@ -1274,7 +1410,7 @@ namespace Renderer {
     /**
      * @brief 코드·패스·인스턴싱·스키닝 조합의 GPU 셰이더 인스턴스를 조회합니다.
      */
-    std::shared_ptr<Renderer::FShaderInstance> Renderer::FRenderer::GetShaderInstance(const RenderCore::FShaderDescription& Description, Renderer::EMeshPass Pass, bool Instanced, bool Skinned, RenderCore::UShader* SourceShader) {
+    std::shared_ptr<Renderer::FShaderInstance> Renderer::FRenderer::GetShaderInstance(const RenderCore::FShaderDescription& Description, Renderer::EMeshPass Pass, bool Instanced, bool Skinned, RenderCore::UShader* SourceShader, Core::FString* Error) {
         Core::FString Diagnostics{};
         Core::FString VariantKey{};
         CoreUObject::TObjectRef<RenderCore::UShader> Code{};
@@ -1296,6 +1432,10 @@ namespace Renderer {
         }
 
         if (Code == nullptr) {
+            if (Error != nullptr) {
+                *Error = Diagnostics;
+            }
+
             return nullptr;
         }
 
@@ -1306,6 +1446,10 @@ namespace Renderer {
 
         if (!Shader->CreateResources(mDevice.Get(), Diagnostics)) {
             Core::ErrorHandler::Report("Shader", Diagnostics, Core::ErrorHandler::EErrorLevel::Warning);
+
+            if (Error != nullptr) {
+                *Error = Diagnostics;
+            }
 
             return nullptr;
         }
@@ -1320,7 +1464,7 @@ namespace Renderer {
     /**
      * @brief 머티리얼별 GPU 파이프라인을 반환합니다.
      */
-    Renderer::FMaterialPipeline* Renderer::FRenderer::GetMaterialPipeline(const Asset::UMaterial& Material, Engine::EViewMode Mode, Engine::EVertexFactoryType FactoryType, bool ReceiveShadows, bool Cloth, bool LandscapeHoles) {
+    Renderer::FMaterialPipeline* Renderer::FRenderer::GetMaterialPipeline(const Asset::UMaterial& Material, Engine::EViewMode Mode, Engine::EVertexFactoryType FactoryType, bool ReceiveShadows, bool Cloth, bool LandscapeHoles, Core::FString* Error) {
         const Renderer::FVertexFactory& VertexFactory{Renderer::FVertexFactory::Get(FactoryType)};
         const bool Skinned{VertexFactory.IsSkinned()};
         const bool Instanced{VertexFactory.IsInstanced()};
@@ -1328,31 +1472,43 @@ namespace Renderer {
         Cloth = Cloth && Skinned;
         LandscapeHoles = LandscapeHoles && FactoryType == Engine::EVertexFactoryType::Landscape;
 
-        if (Engine::IsBufferVisualization(Mode) && Mode != Engine::EViewMode::WorldNormal && Mode != Engine::EViewMode::SceneDepth) {
+        if (Mode == Engine::EViewMode::Wireframe) {
+            Mode = Engine::EViewMode::Unlit;
+        } else if (Engine::IsBufferVisualization(Mode) && Mode != Engine::EViewMode::WorldNormal && Mode != Engine::EViewMode::SceneDepth) {
             Mode = Engine::EViewMode::Lit_Phong;
         }
 
-        RenderCore::UShader* Shader{Material.GetShader().Get()};
+        const bool Graph{Material.GetMaterialGraph().has_value()};
+        RenderCore::UShader* Shader{Graph ? nullptr : Material.GetShader().Get()};
 
-        if (Shader == nullptr) {
+        if (!Graph && Shader == nullptr) {
             return nullptr;
         }
 
-        const std::filesystem::path RelativePath{Core::FilePath::FromUtf8(Shader->GetSourcePath()).lexically_normal()};
+        const std::filesystem::path RelativePath{Graph ? std::filesystem::path{} : Core::FilePath::FromUtf8(Shader->GetSourcePath()).lexically_normal()};
         Core::FString ShaderPath{Core::FilePath::ToGenericUtf8(RelativePath)};
         std::transform(ShaderPath.begin(), ShaderPath.end(), ShaderPath.begin(), [](unsigned char Character) {
             return static_cast<char>(std::tolower(Character));
         });
 
-        const bool Unlit{Mode == Engine::EViewMode::Unlit || (Shader->IsUnlit() && Mode != Engine::EViewMode::WorldNormal)};
+        const bool Unlit{Mode == Engine::EViewMode::Unlit || (!Graph && Shader->IsUnlit() && Mode != Engine::EViewMode::WorldNormal)};
         const Engine::EViewMode PixelMode{Unlit ? Engine::EViewMode::Unlit : Mode == Engine::EViewMode::Lit_Gouraud || Mode == Engine::EViewMode::Lit_Lambert || Mode == Engine::EViewMode::WorldNormal ? Mode : Engine::EViewMode::Lit_Phong};
         const bool Shadowed{ReceiveShadows && !Unlit && (Mode == Engine::EViewMode::Lit_Lambert || Mode == Engine::EViewMode::Lit_Phong)};
-        const bool NormalMap{Material.GetNormalMapTexture() != nullptr};
+        const bool NormalMap{!Graph && Material.GetNormalMapTexture() != nullptr};
         const bool Translucent{Material.GetBlendMode() != Asset::EBlendMode::Opaque};
+        const bool OverridePixel{!Graph && (Mode == Engine::EViewMode::Unlit || Mode == Engine::EViewMode::WorldNormal)};
         const Renderer::EMeshPass Pass{Translucent ? Renderer::EMeshPass::TranslucencyMeshPass : Renderer::EMeshPass::OpaqueMeshPass};
-        const auto ShaderHandle{Shader->GetHandle()};
+        Core::FString ShaderKey{};
+
+        if (Graph) {
+            ShaderKey = "Graph|" + Material.GetMaterialGraphProgram().mCodeKey;
+        } else {
+            const auto ShaderHandle{Shader->GetHandle()};
+            ShaderKey = Shader->GetGuid().ToString() + "|" + std::to_string(ShaderHandle.mIndex) + ":" + std::to_string(ShaderHandle.mGeneration) + "|" + ShaderPath + "|" + Shader->GetEntryPoint() + (Shader->WritesGBuffer() ? "|GBuffer" : "|Forward");
+        }
+
         // 같은 머티리얼도 정점 입력 방식이 다르면 별도의 파이프라인을 캐시합니다.
-        const Core::FString Key{Shader->GetGuid().ToString() + "|" + std::to_string(ShaderHandle.mIndex) + ":" + std::to_string(ShaderHandle.mGeneration) + "|" + ShaderPath + "|" + Shader->GetEntryPoint() + (Shader->WritesGBuffer() ? "|GBuffer" : "|Forward") + (Material.IsTwoSided() ? "|TwoSided" : "|OneSided") + "|" + std::to_string(static_cast<Uint32>(PixelMode)) + (NormalMap ? "|NormalMap" : "|VertexNormal") + "|" + VertexFactory.GetSurfaceShader() + (Cloth ? "|Cloth" : "") + (Shadowed ? "|Shadowed" : "|Unshadowed") + (Translucent ? "|Translucent" : "|Opaque") + (LandscapeHoles ? "|LandscapeHoles" : "")};
+        const Core::FString Key{ShaderKey + (OverridePixel ? "|OverridePixel" : "") + (Material.IsTwoSided() ? "|TwoSided" : "|OneSided") + "|" + std::to_string(static_cast<Uint32>(PixelMode)) + (NormalMap ? "|NormalMap" : "|VertexNormal") + "|" + VertexFactory.GetSurfaceShader() + (Cloth ? "|Cloth" : "") + (Shadowed ? "|Shadowed" : "|Unshadowed") + (Translucent ? "|Translucent" : "|Opaque") + (LandscapeHoles ? "|LandscapeHoles" : "")};
         const auto Existing{mMaterialPipelines.find(Key)};
 
         if (Existing != mMaterialPipelines.end()) {
@@ -1364,10 +1520,9 @@ namespace Renderer {
         }
 
         const std::filesystem::path VertexSource{mShaderDirectory / VertexFactory.GetSurfaceShader()};
-        const bool OverridePixel{Mode == Engine::EViewMode::Unlit || Mode == Engine::EViewMode::WorldNormal};
-        const bool WritesGBuffer{!mForwardShading && !Translucent && (Shader->WritesGBuffer() || OverridePixel)};
+        const bool WritesGBuffer{!mForwardShading && !Translucent && (Graph || Shader->WritesGBuffer() || OverridePixel)};
         Core::FString PathError{};
-        const auto PixelSource{OverridePixel ? mShaderDirectory / "Lit.hlsl" : mAssets->ResolvePath(RelativePath, PathError)};
+        const auto PixelSource{Graph ? mShaderDirectory / "MaterialGraph.generated.hlsl" : OverridePixel ? mShaderDirectory / "Lit.hlsl" : mAssets->ResolvePath(RelativePath, PathError)};
 
         if (PixelSource.empty()) {
             MACAW_LOG(LogRenderer, Error, "Cannot resolve shader '{}': {}", ShaderPath, PathError);
@@ -1402,16 +1557,21 @@ namespace Renderer {
         PixelDescription.mSourcePath = PixelSource;
         PixelDescription.mIncludeDirectories = {PixelSource.parent_path()};
 
-        if (!OverridePixel && Core::FilePath::GetContentMount(RelativePath) == Core::FilePath::EContentMount::Game) {
+        if (!Graph && !OverridePixel && Core::FilePath::GetContentMount(RelativePath) == Core::FilePath::EContentMount::Game) {
             PixelDescription.mIncludeDirectories.push_back(mAssets->GetContentRoot() / "Shaders");
         }
 
         PixelDescription.mIncludeDirectories.push_back(mShaderDirectory);
-        PixelDescription.mEntryPoint = OverridePixel ? "PixelMain" : Shader->GetEntryPoint();
+        PixelDescription.mEntryPoint = Graph || OverridePixel ? "PixelMain" : Shader->GetEntryPoint();
         PixelDescription.mTargetProfile = "ps_5_0";
 
         if (LandscapeHoles) {
             PixelDescription.mPixelCoverageInclude = mShaderDirectory / "LandscapeHoleMask.hlsli";
+        }
+
+        if (Graph) {
+            PixelDescription.mGeneratedSource = Renderer::MaterialGraphShader::Generate(Material.GetMaterialGraphProgram());
+            PixelDescription.mMacros.push_back({"MACAW_MATERIAL_GRAPH", "1"});
         }
 
         if (WritesGBuffer) {
@@ -1444,8 +1604,8 @@ namespace Renderer {
         PixelDescription.mCompileFlags |= D3DCOMPILE_OPTIMIZATION_LEVEL3;
 #endif
 
-        std::shared_ptr<Renderer::FShaderInstance> Vertex{GetShaderInstance(VertexDescription, Pass, Instanced, Skinned)};
-        std::shared_ptr<Renderer::FShaderInstance> Pixel{GetShaderInstance(PixelDescription, Pass, false, false, Shader)};
+        std::shared_ptr<Renderer::FShaderInstance> Vertex{GetShaderInstance(VertexDescription, Pass, Instanced, Skinned, nullptr, Error)};
+        std::shared_ptr<Renderer::FShaderInstance> Pixel{Vertex != nullptr ? GetShaderInstance(PixelDescription, Pass, false, false, Shader, Error) : nullptr};
         std::unique_ptr<Renderer::FMaterialPipeline> Pipeline{};
 
         if (Vertex != nullptr && Pixel != nullptr) {
@@ -1456,14 +1616,43 @@ namespace Renderer {
             if (!Pipeline->CreateResources(mDevice.Get(), Diagnostics)) {
                 Core::ErrorHandler::Report("Material", Diagnostics, Core::ErrorHandler::EErrorLevel::Warning);
                 Pipeline.reset();
+
+                if (Error != nullptr) {
+                    *Error = Diagnostics;
+                }
             }
         }
 
         Renderer::FMaterialPipeline* Result{Pipeline.get()};
 
-        mMaterialPipelines.emplace(Key, std::move(Pipeline));
+        if (Result != nullptr || !Graph) {
+            mMaterialPipelines.emplace(Key, std::move(Pipeline));
+        }
 
         return Result;
+    }
+
+    bool Renderer::FRenderer::ValidateMaterialGraph(Asset::UMaterial& Material, Core::FString& Error, Uint32& ErrorExpression) {
+        Error.clear();
+        ErrorExpression = Asset::FMaterialGraph::OutputId;
+
+        if (!Material.GetMaterialGraph() || !Material.CreateResources(mDevice.Get(), mContext.Get())) {
+            Error = "Cannot create material graph resources.";
+
+            return false;
+        }
+
+        if (GetMaterialPipeline(Material, Engine::EViewMode::Lit_Phong, Engine::EVertexFactoryType::Static, true, false, false, &Error) == nullptr) {
+            if (Error.empty()) {
+                Error = "Cannot compile the material graph pipeline.";
+            }
+
+            ErrorExpression = Renderer::MaterialGraphShader::FindErrorExpression(Material.GetMaterialGraphProgram(), Error);
+
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -1796,6 +1985,7 @@ namespace Renderer {
 
         Renderer::FMaterialPipeline* LastPipeline{};
         Asset::UMaterial* LastMaterial{};
+        bool GraphResourcesBound{};
         Asset::UStaticMesh* LastMesh{};
         Uint32 LastStencil{};
         Uint32 DrawCalls{};
@@ -1871,6 +2061,14 @@ namespace Renderer {
                 mContext->VSSetSamplers(0, 1, &Sampler);
                 mContext->PSSetSamplers(0, 1, &Sampler);
 
+                if (Command.mMaterial->GetMaterialGraph()) {
+                    Command.mMaterial->BindMaterialGraph(mContext.Get(), mDefaultMaterialTexture->GetShaderResourceView());
+                    GraphResourcesBound = true;
+                } else if (GraphResourcesBound) {
+                    UnbindMaterialGraph(mContext.Get());
+                    GraphResourcesBound = false;
+                }
+
                 LastMaterial = Command.mMaterial;
             }
 
@@ -1940,6 +2138,10 @@ namespace Renderer {
             const Core::TStaticArray<ID3D11ShaderResourceView*, 3> EmptyLightingResources{};
 
             mContext->PSSetShaderResources(7, static_cast<UINT>(EmptyLightingResources.size()), EmptyLightingResources.data());
+        }
+
+        if (GraphResourcesBound) {
+            UnbindMaterialGraph(mContext.Get());
         }
 
         return DrawCalls;

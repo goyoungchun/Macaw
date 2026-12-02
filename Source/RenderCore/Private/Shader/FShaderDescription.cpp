@@ -135,6 +135,10 @@ namespace RenderCore {
             RenderCore::ShaderFile::AppendString(Data, Core::FilePath::ToGenericUtf8(mPixelCoverageInclude));
         }
 
+        if (!mGeneratedSource.empty()) {
+            RenderCore::ShaderFile::AppendString(Data, mGeneratedSource);
+        }
+
         return Core::FString{reinterpret_cast<const char*>(Data.data()), Data.size()};
     }
 

@@ -7,13 +7,24 @@
 #include "Editor/FEditorContext.h"
 #include "Core/FilePath.h"
 #include "Core/Stats.h"
+#include "CoreUObject/Reflection/Cast.h"
 #include "Editor/FEditorViewport.h"
+#include "Engine/ACharacter.h"
+#include "Engine/APawn.h"
+#include "Engine/APlayerController.h"
+#include "Engine/ATestCharacter.h"
+#include "Engine/Component/UCharacterMovementComponent.h"
 #include "Engine/EPrimitiveType.h"
+#include "Engine/Engine.h"
+#include "Engine/ULevel.h"
+#include "Engine/UWorld.h"
 #include "RenderCore/IRendererModule.h"
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
+#include <cstdio>
 #include <optional>
 #include <sstream>
 #include <type_traits>
@@ -134,6 +145,96 @@ namespace Editor {
 
             AddLog(Renderer->ReloadAllShaders() ? "All loaded shaders reloaded." : "Shader reload failed. See the Console for details.");
         }});
+
+		// 현재 활성 월드의 플레이어 캐릭터 이동 속도를 런타임에 즉시 변경
+		mConsoleCommands.Register({"set max speed", "<speed>", {}, [this](const Editor::FConsoleInvocation& Invocation) {
+			std::istringstream Input{Core::FString{Invocation.mArguments}};
+			float Speed{};
+			Core::FString Extra{};
+
+			if (!(Input >> Speed) || (Input >> Extra) || !std::isfinite(Speed) || Speed <= 0.0f) {
+				AddLog(MakeUsage(Invocation));
+
+				return;
+			}
+
+			Engine::UWorld* TargetWorld{mEngine != nullptr ? mEngine->GetWorld() : nullptr};
+
+			if (TargetWorld == nullptr) {
+				AddLog("set max speed: active world is unavailable.");
+
+				return;
+			}
+
+			Engine::ACharacter* Character{};
+
+			if (const Engine::APlayerController* Controller{TargetWorld->GetFirstPlayerController()}) {
+				Character = CoreUObject::Cast<Engine::ACharacter>(Controller->GetPawn());
+			}
+
+			if (Character == nullptr) {
+				Character = CoreUObject::Cast<Engine::ACharacter>(TargetWorld->GetInputTarget());
+			}
+
+			if (Character == nullptr) {
+				for (Engine::ULevel* Level : TargetWorld->GetActiveLevels()) {
+					if (Level == nullptr) {
+						continue;
+					}
+
+					for (const auto& Actor : Level->GetActors()) {
+						if (Actor != nullptr && !Actor->IsPendingDestroy()) {
+							if (Engine::ACharacter* Found{CoreUObject::Cast<Engine::ACharacter>(Actor.get())}) {
+								Character = Found;
+								break;
+							}
+						}
+					}
+
+					if (Character != nullptr) {
+						break;
+					}
+				}
+			}
+
+			if (Character == nullptr) {
+				AddLog("set max speed: no player character found in the active world.");
+
+				return;
+			}
+
+			Engine::UCharacterMovementComponent* Movement{Character->GetCharacterMovement()};
+
+			if (Engine::ATestCharacter* TestCharacter{CoreUObject::Cast<Engine::ATestCharacter>(Character)}) {
+				const float CurrentJog{TestCharacter->GetJogSpeed()};
+				const float CurrentSprint{TestCharacter->GetSprintSpeed()};
+				const float SprintRatio{(CurrentJog > 0.0f && CurrentSprint >= CurrentJog) ? (CurrentSprint / CurrentJog) : 1.5f};
+				const float NextSprint{Speed * SprintRatio};
+
+				TestCharacter->SetJogSpeed(Speed);
+				TestCharacter->SetSprintSpeed(NextSprint);
+
+				if (Movement != nullptr) {
+					Movement->SetMaxWalkSpeed(Speed);
+				}
+
+				char Message[128]{};
+				std::snprintf(Message, sizeof(Message), "Max walk speed set to %.2f (Sprint: %.2f).", Speed, NextSprint);
+				AddLog(Message);
+
+				return;
+			}
+
+			if (Movement == nullptr || !Movement->SetMaxWalkSpeed(Speed)) {
+				AddLog("set max speed: failed to update character movement speed.");
+
+				return;
+			}
+
+			char Message[128]{};
+			std::snprintf(Message, sizeof(Message), "Max walk speed set to %.2f.", Speed);
+			AddLog(Message);
+		}});
 
         mConsoleCommands.Register({"Allow Tearing", "[on/off/status]", {"on", "off", "status"}, [this](const Editor::FConsoleInvocation& Invocation) {
             ExecuteAllowTearing(Invocation);

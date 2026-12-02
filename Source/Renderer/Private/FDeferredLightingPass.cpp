@@ -40,8 +40,9 @@ namespace Renderer {
             return 0;
         }
 
+        const Engine::EViewMode Mode{Family.mViewMode == Engine::EViewMode::Wireframe ? Engine::EViewMode::Unlit : Family.mViewMode};
         Constants.mInverseSize = {1.0f / static_cast<float>(Target.GetWidth()), 1.0f / static_cast<float>(Target.GetHeight())};
-        Constants.mViewMode = static_cast<Uint32>(Family.mViewMode);
+        Constants.mViewMode = static_cast<Uint32>(Mode);
         mConstants.Update(Context, Constants);
         mConstants.Bind(Context, RenderCore::EShaderStage::Pixel, 0);
 

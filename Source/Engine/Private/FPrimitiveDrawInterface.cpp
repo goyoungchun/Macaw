@@ -32,12 +32,22 @@ namespace Engine {
     /**
      * @brief 주어진 좌표와 색상으로 보조 선분을 프레임 목록에 추가합니다.
      */
-    void Engine::FPrimitiveDrawInterface::DrawLine(const FVector& Start, const FVector& End, const FVector& Color, bool DepthTest, float Thickness, float Opacity) {
+    void Engine::FPrimitiveDrawInterface::DrawLine(const FVector& Start, const FVector& End, const FVector& Color, bool DepthTest, float Thickness, float Opacity, bool DepthWrite) {
         if (!Start.IsFinite() || !End.IsFinite() || !Color.IsFinite() || !std::isfinite(Thickness) || Thickness <= 0.0f || !std::isfinite(Opacity) || Opacity <= 0.0f || (End - Start).LengthSquared() <= 0.0f) {
             return;
         }
 
-        mLines.push_back(Engine::FDrawLine{Start, End, Color, DepthTest, Thickness, std::min(Opacity, 1.0f)});
+        mLines.push_back(Engine::FDrawLine{Start, End, Color, DepthTest, Thickness, std::min(Opacity, 1.0f), DepthWrite});
+    }
+
+    void Engine::FPrimitiveDrawInterface::DrawTriangle(const Engine::FDrawVertex& A, const Engine::FDrawVertex& B, const Engine::FDrawVertex& C) {
+        if (A.mPosition.IsFinite() && B.mPosition.IsFinite() && C.mPosition.IsFinite() && A.mColor.IsFinite() && B.mColor.IsFinite() && C.mColor.IsFinite()) {
+            mTriangleVertices.insert(mTriangleVertices.end(), {A, B, C});
+        }
+    }
+
+    const Core::TArray<Engine::FDrawVertex>& Engine::FPrimitiveDrawInterface::GetTriangleVertices() const {
+        return mTriangleVertices;
     }
 
     /**
@@ -104,6 +114,7 @@ namespace Engine {
      */
     void Engine::FPrimitiveDrawInterface::Clear() {
         mLines.clear();
+        mTriangleVertices.clear();
         mMeshes.clear();
         mSprites.clear();
         mTexts.clear();

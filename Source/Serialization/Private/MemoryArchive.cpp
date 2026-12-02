@@ -25,15 +25,48 @@ namespace Serialization {
      * @brief 읽기 전용 바이트 배열로 로드 아카이브를 구성합니다.
      */
     Serialization::FMemoryArchive::FMemoryArchive(const Core::TArray<Uint8>& Bytes)
+        : FMemoryArchive{std::span<const Uint8>{Bytes}} {
+    }
+
+    Serialization::FMemoryArchive::FMemoryArchive(std::span<const Uint8> Bytes)
 		: Core::FArchive{Core::EArchiveMode::Loading},
-		  mReadBytes{&Bytes} {
+		  mReadBytes{Bytes} {
     }
 
     /**
      * @brief 로드 아카이브에서 아직 읽지 않은 바이트 수를 반환합니다.
      */
     std::size_t Serialization::FMemoryArchive::GetRemainingBytes() const {
-        return mReadBytes != nullptr ? mReadBytes->size() - mReadOffset : 0;
+        return mReadBytes.size() - mReadOffset;
+    }
+
+    std::span<const Uint8> Serialization::FMemoryArchive::ReadBytes(std::size_t Size) {
+        if (HasError()) {
+            return {};
+        }
+
+        if (!IsLoading() || Size > GetRemainingBytes()) {
+            SetError("Cannot read the requested bytes from the memory archive");
+            return {};
+        }
+
+        const auto Bytes{mReadBytes.subspan(mReadOffset, Size)};
+        mReadOffset += Size;
+
+        return Bytes;
+    }
+
+    void Serialization::FMemoryArchive::WriteBytes(std::span<const Uint8> Bytes) {
+        if (HasError() || Bytes.empty()) {
+            return;
+        }
+
+        if (mWriteBytes == nullptr || Bytes.size() > mWriteBytes->max_size() - mWriteBytes->size()) {
+            SetError("Cannot write the requested bytes to the memory archive");
+            return;
+        }
+
+        mWriteBytes->insert(mWriteBytes->end(), Bytes.begin(), Bytes.end());
     }
 
     void Serialization::FMemoryArchive::SetStringReader(Serialization::FMemoryArchive::FStringReader Reader) {
@@ -184,26 +217,12 @@ namespace Serialization {
         }
 
         if (IsLoading()) {
-            if (Size > GetRemainingBytes()) {
-                SetError("Truncated memory archive");
-
-                return;
+            const auto Bytes{ReadBytes(Size)};
+            if (!HasError()) {
+                std::memcpy(Value, Bytes.data(), Size);
             }
-
-            std::memcpy(Value, mReadBytes->data() + mReadOffset, Size);
-
-            mReadOffset += Size;
         } else {
-            const std::size_t Offset{mWriteBytes->size()};
-
-            if (Size > mWriteBytes->max_size() - Offset) {
-                SetError("Memory archive buffer is too large");
-
-                return;
-            }
-
-            mWriteBytes->resize(Offset + Size);
-            std::memcpy(mWriteBytes->data() + Offset, Value, Size);
+            WriteBytes({static_cast<const Uint8*>(Value), Size});
         }
     }
 

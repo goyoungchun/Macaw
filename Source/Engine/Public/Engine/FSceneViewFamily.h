@@ -70,6 +70,10 @@ namespace Engine {
         bool mPreviewSky{};
 
         bool mCheckerboardBackground{};
+
+		// 월드 파티션 셀 시각화용 격자 원점과 셀 크기
+		FVector mWorldPartitionGridOrigin{};
+		float mWorldPartitionCellSize{128.0f};
     };
 
 }

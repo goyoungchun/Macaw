@@ -18,10 +18,12 @@
 #include "CoreUObject/Reflection/NewObject.h"
 #include "RenderCore/IRendererModule.h"
 #include "Serialization/MemoryArchive.h"
+#include <DirectXPackedVector.h>
 #include <DirectXTex.h>
 #include <imgui_internal.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <commdlg.h>
 #include <cstring>
 #include <fstream>
@@ -30,6 +32,7 @@
 #include <limits>
 #include <optional>
 #include <shobjidl.h>
+#include <span>
 #include <wincodec.h>
 
 using Microsoft::WRL::ComPtr;
@@ -43,9 +46,9 @@ namespace {
 
     constexpr COMDLG_FILTERSPEC ImageTypes[]{
         {L"PNG", L"*.png"}, {L"JPEG", L"*.jpg;*.jpeg"}, {L"Bitmap", L"*.bmp"}, {L"Targa", L"*.tga"}, {L"GIF", L"*.gif"},
-        {L"Icon", L"*.ico"}, {L"QOI", L"*.qoi"}, {L"TIFF", L"*.tiff;*.tif"}
+        {L"Icon", L"*.ico"}, {L"QOI", L"*.qoi"}, {L"TIFF", L"*.tiff;*.tif"}, {L"DDS", L"*.dds"}
     };
-    constexpr const wchar_t* ImageExtensions[]{L"png", L"jpg", L"bmp", L"tga", L"gif", L"ico", L"qoi", L"tiff"};
+    constexpr const wchar_t* ImageExtensions[]{L"png", L"jpg", L"bmp", L"tga", L"gif", L"ico", L"qoi", L"tiff", L"dds"};
     constexpr auto OpenImageFilter{L"Images and Archives\0*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif;*.ico;*.cur;*.qoi;*.svg;*.psd;*.hdr;*.pic;*.pnm;*.ppm;*.pgm;*.tif;*.tiff;*.dds;*.zip\0All files\0*.*\0"};
 
     struct FChannelBars {
@@ -89,23 +92,42 @@ namespace {
         return SUCCEEDED(DirectX::Convert(Linear, Format, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, Result));
     }
 
-    bool ReadAssetImage(RenderCore::IRendererModule& Renderer, const Asset::UTexture2D& Texture, DXGI_FORMAT Format, DirectX::ScratchImage& Result) {
-        DirectX::ScratchImage Captured{};
+    DXGI_FORMAT GetTextureFormat(const Asset::UTexture2D& Texture) {
+        if (auto* View{Texture.GetShaderResourceView()}; View != nullptr) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC Description{};
+            View->GetDesc(&Description);
+            return Description.Format;
+        }
+        if (auto* Resource{Texture.GetTexture()}; Resource != nullptr) {
+            D3D11_TEXTURE2D_DESC Description{};
+            Resource->GetDesc(&Description);
+            return Description.Format;
+        }
+        return DXGI_FORMAT_UNKNOWN;
+    }
+
+    bool ReadAssetPixels(RenderCore::IRendererModule& Renderer, const Asset::UTexture2D& Texture, DirectX::ScratchImage& Result) {
         const auto& DDS{Texture.GetDDSData()};
         const auto& Pixels{Texture.GetPixels()};
-        if (!DDS.empty() && SUCCEEDED(DirectX::LoadFromDDSMemory(DDS.data(), DDS.size(), DirectX::DDS_FLAGS_NONE, nullptr, Captured))) {
-            return ConvertImage(*Captured.GetImage(0, 0, 0), Format, Result);
+        if (!DDS.empty() && SUCCEEDED(DirectX::LoadFromDDSMemory(DDS.data(), DDS.size(), DirectX::DDS_FLAGS_NONE, nullptr, Result))) {
+            return Result.GetImage(0, 0, 0) != nullptr;
         }
-        if (!Pixels.empty()) {
-            const DXGI_FORMAT SourceFormat{Texture.GetFormat() == Asset::ETextureFormat::BGRA8 ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_UNKNOWN};
-            if (SourceFormat != DXGI_FORMAT_UNKNOWN) {
-                const DirectX::Image Source{Texture.GetSizeX(), Texture.GetSizeY(), SourceFormat, static_cast<std::size_t>(Texture.GetSizeX()) * 4, Pixels.size(), const_cast<Uint8*>(Pixels.data())};
-                return ConvertImage(Source, Format, Result);
-            }
+
+        const DXGI_FORMAT Format{GetTextureFormat(Texture)};
+        std::size_t RowPitch{};
+        std::size_t SlicePitch{};
+        if (!Pixels.empty() && SUCCEEDED(DirectX::ComputePitch(Format, Texture.GetSizeX(), Texture.GetSizeY(), RowPitch, SlicePitch)) && SlicePitch == Pixels.size()) {
+            const DirectX::Image Source{Texture.GetSizeX(), Texture.GetSizeY(), Format, RowPitch, SlicePitch, const_cast<Uint8*>(Pixels.data())};
+            return SUCCEEDED(Result.InitializeFromImage(Source));
         }
         auto* Device{static_cast<ID3D11Device*>(Renderer.GetNativeDevice())};
         auto* Context{static_cast<ID3D11DeviceContext*>(Renderer.GetNativeContext())};
-        return Texture.GetTexture() && SUCCEEDED(DirectX::CaptureTexture(Device, Context, Texture.GetTexture(), Captured)) && ConvertImage(*Captured.GetImage(0, 0, 0), Format, Result);
+        return Texture.GetTexture() && SUCCEEDED(DirectX::CaptureTexture(Device, Context, Texture.GetTexture(), Result)) && Result.GetImage(0, 0, 0) != nullptr;
+    }
+
+    bool ReadAssetImage(RenderCore::IRendererModule& Renderer, const Asset::UTexture2D& Texture, DXGI_FORMAT Format, DirectX::ScratchImage& Result) {
+        DirectX::ScratchImage Source{};
+        return ReadAssetPixels(Renderer, Texture, Source) && ConvertImage(*Source.GetImage(0, 0, 0), Format, Result);
     }
 
     bool ReadEditorImage(const ImGui::ImageEditor& Editor, DirectX::ScratchImage& Result) {
@@ -204,39 +226,75 @@ namespace {
         return Loaded;
     }
 
-    bool PrepareUpdatedTexture(DirectX::ScratchImage& Pixels, const Asset::UTexture2D& Original, ID3D11Device* Device, Asset::UTexture2D& Updated, bool PreserveBC7) {
+    bool PrepareUpdatedTexture(const DirectX::ScratchImage& Pixels, const Asset::UTexture2D& Original, ID3D11Device* Device, Asset::UTexture2D& Updated) {
+        const DXGI_FORMAT Format{GetTextureFormat(Original)};
+        const bool Compressed{Original.GetFormat() == Asset::ETextureFormat::BC7};
+        const DXGI_FORMAT WorkingFormat{Compressed ? DXGI_FORMAT_R8G8B8A8_UNORM : DirectX::MakeLinear(Format)};
+        const auto* Base{Pixels.GetImage(0, 0, 0)};
+        if (Format == DXGI_FORMAT_UNKNOWN || Base == nullptr) {
+            return false;
+        }
         DirectX::ScratchImage Converted{};
-        const DirectX::ScratchImage* Result{&Pixels};
-        if (Original.GetFormat() == Asset::ETextureFormat::BGRA8) {
-            if (!ConvertImage(*Pixels.GetImage(0, 0, 0), DXGI_FORMAT_B8G8R8A8_UNORM, Converted)) {
+        if (Base->format != WorkingFormat) {
+            if (!ConvertImage(*Base, WorkingFormat, Converted)) {
                 return false;
             }
-            Result = &Converted;
+            Base = Converted.GetImage(0, 0, 0);
         }
+
+        if (!Compressed && Original.GetMipLevels() == 1) {
+            std::size_t RowPitch{};
+            std::size_t SlicePitch{};
+            if (FAILED(DirectX::ComputePitch(WorkingFormat, Base->width, Base->height, RowPitch, SlicePitch))) {
+                return false;
+            }
+            Core::TArray<Uint8> Bytes(SlicePitch);
+            for (std::size_t Y{}; Y < Base->height; ++Y) {
+                std::memcpy(Bytes.data() + Y * RowPitch, Base->pixels + Y * Base->rowPitch, RowPitch);
+            }
+            return Updated.SetPixels(static_cast<Uint32>(Base->width), static_cast<Uint32>(Base->height), Original.GetFormat(), std::move(Bytes)) && Updated.SetSRGB(Original.IsSRGB()) && Updated.SetUsage(Original.GetUsage()) && Updated.CreateResources(Device) && GetTextureFormat(Updated) == Format;
+        }
+
         DirectX::ScratchImage Mips{};
-        if (Original.GetMipLevels() > 1 && (Result->GetMetadata().width > 1 || Result->GetMetadata().height > 1)) {
+        if (Compressed && Original.GetMipLevels() > 1 && (Base->width > 1 || Base->height > 1)) {
             const auto Filter{Original.IsSRGB() ? DirectX::TEX_FILTER_DEFAULT | DirectX::TEX_FILTER_SRGB : DirectX::TEX_FILTER_DEFAULT};
-            if (FAILED(DirectX::GenerateMipMaps(*Result->GetImage(0, 0, 0), Filter, 0, Mips))) {
+            if (FAILED(DirectX::GenerateMipMaps(*Base, Filter, 0, Mips))) {
                 return false;
             }
-            Result = &Mips;
         }
-        DirectX::ScratchImage Compressed{};
-        if (Original.GetFormat() == Asset::ETextureFormat::BC7 && PreserveBC7) {
-            const auto Format{Original.IsSRGB() ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM};
+        const auto* Images{Mips.GetImageCount() > 0 ? Mips.GetImages() : Base};
+        std::size_t ImageCount{std::max(Mips.GetImageCount(), std::size_t{1})};
+        DirectX::TexMetadata Metadata{Mips.GetMetadata()};
+        if (Mips.GetImageCount() == 0) {
+            Metadata.width = Base->width;
+            Metadata.height = Base->height;
+            Metadata.depth = 1;
+            Metadata.arraySize = 1;
+            Metadata.mipLevels = 1;
+            Metadata.format = Base->format;
+            Metadata.dimension = DirectX::TEX_DIMENSION_TEXTURE2D;
+        }
+
+        DirectX::ScratchImage Blocks{};
+        if (Compressed) {
+            Core::TArray<DirectX::Image> Tagged{Images, Images + ImageCount};
             if (Original.IsSRGB()) {
-                Pixels.OverrideFormat(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
-                if (Result == &Mips) {
-                    Mips.OverrideFormat(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+                Metadata.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                for (auto& Image : Tagged) {
+                    Image.format = Metadata.format;
                 }
             }
-            if (FAILED(DirectX::Compress(Result->GetImages(), Result->GetImageCount(), Result->GetMetadata(), Format, DirectX::TEX_COMPRESS_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, Compressed))) {
+            if (FAILED(DirectX::Compress(Tagged.data(), Tagged.size(), Metadata, Format, DirectX::TEX_COMPRESS_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, Blocks))) {
                 return false;
             }
-            Result = &Compressed;
+            Images = Blocks.GetImages();
+            ImageCount = Blocks.GetImageCount();
+            Metadata = Blocks.GetMetadata();
         }
+
         DirectX::Blob DDS{};
-        return SUCCEEDED(DirectX::SaveToDDSMemory(Result->GetImages(), Result->GetImageCount(), Result->GetMetadata(), DirectX::DDS_FLAGS_NONE, DDS)) && Updated.SetDDSData({static_cast<const Uint8*>(DDS.GetBufferPointer()), DDS.GetBufferSize()}, Original.IsSRGB()) && Updated.SetUsage(Original.GetUsage()) && Updated.CreateResources(Device);
+        const HRESULT Saved{DirectX::SaveToDDSMemory(Images, ImageCount, Metadata, DirectX::DDS_FLAGS_NONE, DDS)};
+        return SUCCEEDED(Saved) && Updated.SetDDSData({static_cast<const Uint8*>(DDS.GetBufferPointer()), DDS.GetBufferSize()}, Original.IsSRGB()) && Updated.GetFormat() == Original.GetFormat() && Updated.SetUsage(Original.GetUsage()) && Updated.CreateResources(Device) && GetTextureFormat(Updated) == Format;
     }
 
     std::filesystem::path ChooseImage(const std::filesystem::path& Initial) {
@@ -261,7 +319,9 @@ namespace {
         Dialog->SetFileName(Initial.filename().c_str());
         const auto FormatCount{static_cast<UINT>(std::size(ImageTypes))};
         Dialog->SetFileTypes(FormatCount, ImageTypes);
-        Dialog->SetDefaultExtension(L"png");
+        const bool NativeExport{Core::FilePath::ToLowerExtension(Initial) == L".dds"};
+        Dialog->SetFileTypeIndex(NativeExport ? FormatCount : 1u);
+        Dialog->SetDefaultExtension(NativeExport ? L"dds" : L"png");
         Dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
         const auto Directory{Initial.parent_path()};
         ComPtr<IShellItem> Folder{};
@@ -303,6 +363,34 @@ namespace {
         return std::filesystem::path{L"image"}.concat(Core::FilePath::FromUtf8(Suffix).native());
     }
 
+    bool DecodeImage(const std::filesystem::path& Path, DirectX::ScratchImage& Image) {
+        const auto Extension{Core::FilePath::ToLowerExtension(Path)};
+        if (Extension == L".dds") {
+            return SUCCEEDED(DirectX::LoadFromDDSFile(Path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, Image));
+        }
+        if (Extension == L".hdr") {
+            return SUCCEEDED(DirectX::LoadFromHDRFile(Path.c_str(), nullptr, Image));
+        }
+        if (Extension == L".tga") {
+            return SUCCEEDED(DirectX::LoadFromTGAFile(Path.c_str(), DirectX::TGA_FLAGS_NONE, nullptr, Image));
+        }
+        return SUCCEEDED(DirectX::LoadFromWICFile(Path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, Image));
+    }
+
+    bool DecodeImage(std::span<const Uint8> Bytes, const std::filesystem::path& Type, DirectX::ScratchImage& Image) {
+        const auto Extension{Core::FilePath::ToLowerExtension(Type)};
+        if (Extension == L".dds") {
+            return SUCCEEDED(DirectX::LoadFromDDSMemory(Bytes.data(), Bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, Image));
+        }
+        if (Extension == L".hdr") {
+            return SUCCEEDED(DirectX::LoadFromHDRMemory(Bytes.data(), Bytes.size(), nullptr, Image));
+        }
+        if (Extension == L".tga") {
+            return SUCCEEDED(DirectX::LoadFromTGAMemory(Bytes.data(), Bytes.size(), DirectX::TGA_FLAGS_NONE, nullptr, Image));
+        }
+        return SUCCEEDED(DirectX::LoadFromWICMemory(Bytes.data(), Bytes.size(), DirectX::WIC_FLAGS_NONE, nullptr, Image));
+    }
+
     bool LoadExternalImage(ImGui::ImageEditor& Editor, const std::filesystem::path& Path) {
         const auto Extension{Core::FilePath::ToLowerExtension(Path)};
         if (Extension == L".webp") {
@@ -315,8 +403,7 @@ namespace {
         }
         DirectX::ScratchImage Original{};
         DirectX::ScratchImage Pixels{};
-        const HRESULT Status{Extension == L".dds" ? DirectX::LoadFromDDSFile(Path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, Original) : DirectX::LoadFromWICFile(Path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, Original)};
-        if (FAILED(Status) || !ConvertImage(*Original.GetImage(0, 0, 0), DXGI_FORMAT_R8G8B8A8_UNORM, Pixels)) {
+        if (!DecodeImage(Path, Original) || !ConvertImage(*Original.GetImage(0, 0, 0), DXGI_FORMAT_R8G8B8A8_UNORM, Pixels)) {
             return false;
         }
         return Editor.LoadPixels(Pixels.GetPixels(), static_cast<int>(Pixels.GetMetadata().width), static_cast<int>(Pixels.GetMetadata().height), 4, Name.c_str());
@@ -338,25 +425,25 @@ namespace {
         return {zip_stream_open(Bytes.data(), Bytes.size(), 0, 'r'), zip_stream_close};
     }
 
-    bool LoadArchivedImage(ImGui::ImageEditor& Editor, const std::filesystem::path& Archive, const Core::FString& Member) {
+    Core::TArray<Uint8> ReadArchiveImage(const std::filesystem::path& Archive, const Core::FString& Member) {
         Core::TArray<char> Bytes{};
         auto Zip{ReadArchive(Archive, Bytes)};
         if (!Zip || zip_entry_open(Zip.get(), Member.c_str()) != 0) {
-            return false;
+            return {};
         }
         const auto Size{zip_entry_size(Zip.get())};
         Core::TArray<Uint8> Entry{};
         if (Size > 0 && Size <= std::numeric_limits<int>::max()) {
             Entry.resize(static_cast<std::size_t>(Size));
             if (zip_entry_noallocread(Zip.get(), Entry.data(), Entry.size()) != static_cast<std::ptrdiff_t>(Entry.size())) {
-                Entry.clear();
+                return {};
             }
         }
         zip_entry_close(Zip.get());
-        if (Entry.empty()) {
-            return false;
-        }
+        return Entry;
+    }
 
+    bool LoadArchivedImage(ImGui::ImageEditor& Editor, std::span<const Uint8> Entry, const Core::FString& Member) {
         const auto Extension{Core::FilePath::ToLowerExtension(GetArchiveImageType(Member))};
         const auto ExtUtf8{Core::FilePath::ToUtf8(Extension)};
         if (Editor.LoadMemory(Entry.data(), static_cast<int>(Entry.size()), Member.c_str(), ExtUtf8.c_str())) {
@@ -364,12 +451,133 @@ namespace {
         }
         DirectX::ScratchImage Original{};
         DirectX::ScratchImage Pixels{};
-        const HRESULT Status{Extension == L".dds" ? DirectX::LoadFromDDSMemory(Entry.data(), Entry.size(), DirectX::DDS_FLAGS_NONE, nullptr, Original) : DirectX::LoadFromWICMemory(Entry.data(), Entry.size(), DirectX::WIC_FLAGS_NONE, nullptr, Original)};
-        return SUCCEEDED(Status) && ConvertImage(*Original.GetImage(0, 0, 0), DXGI_FORMAT_R8G8B8A8_UNORM, Pixels) && Editor.LoadPixels(Pixels.GetPixels(), static_cast<int>(Pixels.GetMetadata().width), static_cast<int>(Pixels.GetMetadata().height), 4, Member.c_str());
+        return DecodeImage(Entry, GetArchiveImageType(Member), Original) && ConvertImage(*Original.GetImage(0, 0, 0), DXGI_FORMAT_R8G8B8A8_UNORM, Pixels) && Editor.LoadPixels(Pixels.GetPixels(), static_cast<int>(Pixels.GetMetadata().width), static_cast<int>(Pixels.GetMetadata().height), 4, Member.c_str());
     }
 }
 
 using namespace Editor;
+
+struct FTextureEditorToolkit::FNativeImage {
+    ~FNativeImage();
+
+    bool PrepareInspection();
+    void UpdateDisplayRange();
+    void WritePixel(ID3D11DeviceContext& Context, int X, int Y, ImVec4 Value);
+    ImVec4 ReadPixel(int X, int Y) const;
+
+    DirectX::ScratchImage mPixels{};
+    DirectX::ScratchImage mDecoded{};
+    ComPtr<ID3D11ShaderResourceView> mView{};
+    ImGuiTexInspect::BufferDesc mInspection{};
+    float mValueScale{1.0f};
+    float mValueOffset{};
+};
+
+FTextureEditorToolkit::FNativeImage::~FNativeImage() {
+    TextureImageTools::RetireTexture(std::move(mView));
+}
+
+bool FTextureEditorToolkit::FNativeImage::PrepareInspection() {
+    const auto* Image{mPixels.GetImage(0, 0, 0)};
+    if (Image == nullptr) {
+        return false;
+    }
+    if (DirectX::IsCompressed(Image->format) || Image->format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        const DXGI_FORMAT Format{DirectX::IsCompressed(Image->format) ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R32G32B32A32_FLOAT};
+        if (!ConvertImage(*Image, Format, mDecoded)) {
+            return false;
+        }
+        Image = mDecoded.GetImage(0, 0, 0);
+    }
+
+    const bool SingleChannel{Image->format == DXGI_FORMAT_R32_FLOAT};
+    const bool Float{SingleChannel || Image->format == DXGI_FORMAT_R32G32B32A32_FLOAT};
+    const auto Format{DirectX::MakeLinear(Image->format)};
+    const bool Bgra{Format == DXGI_FORMAT_B8G8R8A8_UNORM};
+    if (!Float && !Bgra && Format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+        return false;
+    }
+
+    mInspection = {};
+    mInspection.Width = static_cast<int>(Image->width);
+    mInspection.Height = static_cast<int>(Image->height);
+    mInspection.ChannelCount = SingleChannel ? 1 : 4;
+    mInspection.Stride = mInspection.ChannelCount;
+    mInspection.BufferByteSize = Image->slicePitch;
+    mInspection.LineStride = static_cast<int>(Image->rowPitch / (Float ? sizeof(float) : sizeof(Uint8)));
+    mInspection.Red = Bgra ? 2 : 0;
+    mInspection.Green = 1;
+    mInspection.Blue = Bgra ? 0 : 2;
+    mInspection.Alpha = 3;
+    mInspection.Data_float = Float ? reinterpret_cast<const float*>(Image->pixels) : nullptr;
+    mInspection.Data_uint8_t = Float ? nullptr : Image->pixels;
+    UpdateDisplayRange();
+    return true;
+}
+
+void FTextureEditorToolkit::FNativeImage::UpdateDisplayRange() {
+    mValueScale = 1.0f;
+    mValueOffset = 0.0f;
+    if (mInspection.Data_float == nullptr) {
+        return;
+    }
+
+    const bool SingleChannel{mInspection.ChannelCount == 1};
+    float Minimum{SingleChannel ? std::numeric_limits<float>::infinity() : 0.0f};
+    float Maximum{SingleChannel ? -std::numeric_limits<float>::infinity() : 1.0f};
+    for (int Y{}; Y < mInspection.Height; ++Y) {
+        const auto* Pixel{mInspection.Data_float + static_cast<std::size_t>(Y) * mInspection.LineStride};
+        for (int X{}; X < mInspection.Width; ++X, Pixel += mInspection.Stride) {
+            for (int Channel{}; Channel < (SingleChannel ? 1 : 3); ++Channel) {
+                if (std::isfinite(Pixel[Channel])) {
+                    Minimum = std::min(Minimum, Pixel[Channel]);
+                    Maximum = std::max(Maximum, Pixel[Channel]);
+                }
+            }
+        }
+    }
+    if (Minimum < Maximum) {
+        const double Scale{1.0 / (static_cast<double>(Maximum) - Minimum)};
+        mValueScale = static_cast<float>(std::min(Scale, static_cast<double>(std::numeric_limits<float>::max())));
+        mValueOffset = static_cast<float>(-static_cast<double>(Minimum) * mValueScale);
+    } else if (Minimum == Maximum && (Minimum < 0.0f || Minimum > 1.0f)) {
+        mValueScale = 0.0f;
+        mValueOffset = 0.5f;
+    }
+}
+
+ImVec4 FTextureEditorToolkit::FNativeImage::ReadPixel(int X, int Y) const {
+    return ImGuiTexInspect::GetTexel(&mInspection, X, Y);
+}
+
+void FTextureEditorToolkit::FNativeImage::WritePixel(ID3D11DeviceContext& Context, int X, int Y, ImVec4 Value) {
+    const auto* Image{mPixels.GetImage(0, 0, 0)};
+    const bool Half{Image->format == DXGI_FORMAT_R16G16B16A16_FLOAT};
+    const auto PixelSize{mInspection.ChannelCount * (Half ? sizeof(DirectX::PackedVector::HALF) : sizeof(float))};
+    auto* Pixel{Image->pixels + static_cast<std::size_t>(Y) * Image->rowPitch + X * PixelSize};
+    const float Components[]{Value.x, Value.y, Value.z, Value.w};
+    if (Half) {
+        const auto* Inspection{mDecoded.GetImage(0, 0, 0)};
+        auto* Decoded{Inspection->pixels + static_cast<std::size_t>(Y) * Inspection->rowPitch + X * sizeof(Components)};
+        for (std::size_t Channel{}; Channel < std::size(Components); ++Channel) {
+            if (std::memcmp(Decoded + Channel * sizeof(float), Components + Channel, sizeof(float)) == 0) {
+                continue;
+            }
+            const auto Encoded{DirectX::PackedVector::XMConvertFloatToHalf(Components[Channel])};
+            const float Rounded{DirectX::PackedVector::XMConvertHalfToFloat(Encoded)};
+            std::memcpy(Pixel + Channel * sizeof(Encoded), &Encoded, sizeof(Encoded));
+            std::memcpy(Decoded + Channel * sizeof(float), &Rounded, sizeof(Rounded));
+        }
+    } else {
+        std::memcpy(Pixel, Components, PixelSize);
+    }
+
+    ComPtr<ID3D11Resource> Resource{};
+    mView->GetResource(Resource.GetAddressOf());
+    const D3D11_BOX Region{static_cast<UINT>(X), static_cast<UINT>(Y), 0, static_cast<UINT>(X + 1), static_cast<UINT>(Y + 1), 1};
+    Context.UpdateSubresource(Resource.Get(), 0, &Region, Pixel, static_cast<UINT>(PixelSize), 0);
+    UpdateDisplayRange();
+}
 
 FTextureEditorToolkit::FTextureEditorToolkit(FEditorContext* Context, const std::filesystem::path& Path, Asset::UTexture2D* Texture, FMessageBox& Messages)
 	: FAssetEditorToolkit{Path, Asset::EAssetType::Texture, "###Texture Preview:" + Core::FilePath::ToGenericUtf8(Path)},
@@ -391,7 +599,6 @@ FTextureEditorToolkit::FTextureEditorToolkit(FEditorContext* Context, const std:
 
 FTextureEditorToolkit::~FTextureEditorToolkit() {
     TextureImageTools::RetireInspector(mInspectorContext);
-    TextureImageTools::RetireTexture(std::move(mInspectorTexture));
     TextureImageTools::RetireTexture(std::move(mCompositeView));
 }
 
@@ -578,28 +785,36 @@ void FTextureEditorToolkit::DrawCommands() {
     }
 
     PlaceItem(FrameWidth);
-    const bool ConvertToRGBA8{IsFloatingTexture(mPreviewTexture->GetFormat()) || (mPreviewTexture->GetFormat() == Asset::ETextureFormat::BC7 && !mPreserveBC7)};
     const bool CanSave{mDirty || mImageEditor->HasFloatingPaste()};
-    const bool Save{IconButton("Save Asset", EIcon::Save, false, CanSave, false, ConvertToRGBA8 ? "Save asset as RGBA8 (Ctrl+S)" : "Save asset (Ctrl+S)", 0.0f, EIconSelectionStyle::Icon)};
+    const bool Save{IconButton("Save Asset", EIcon::Save, false, CanSave, false, "Save asset (Ctrl+S)", 0.0f, EIconSelectionStyle::Icon)};
     if (CanSave && (Save || ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S))) {
         SaveTexture();
     }
     PlaceItem(FrameWidth);
-    const bool HasImage{mImageEditor->getImagePixels() != nullptr};
+    const bool HasImage{mFloatingImage || mImageEditor->getImagePixels() != nullptr};
     if (IconButton("Export", EIcon::Export, false, HasImage, false, "Export image...", 0.0f, EIconSelectionStyle::Icon)) {
         ExportImage();
     }
 
     PlaceItem(FrameWidth, 2.0f);
     const bool CanEdit{CanEditActiveLayer()};
-    const bool Undo{IconButton("Undo", EIcon::Undo, false, CanEdit, false, "Undo (Ctrl+Z)", 0.0f, EIconSelectionStyle::Icon)};
+    const bool CanUndo{CanEdit || (mFloatingImage && !mShowSaved && mPixelEditPosition > 0)};
+    const bool Undo{IconButton("Undo", EIcon::Undo, false, CanUndo, false, "Undo (Ctrl+Z)", 0.0f, EIconSelectionStyle::Icon)};
     PlaceItem(FrameWidth);
-    const bool CanRedo{CanEdit && !mImageEditor->HasFloatingPaste()};
+    const bool CanRedo{mFloatingImage ? !mShowSaved && mPixelEditPosition < mPixelEdits.size() : CanEdit && !mImageEditor->HasFloatingPaste()};
     const bool Redo{IconButton("Redo", EIcon::Redo, false, CanRedo, false, "Redo (Ctrl+Y or Ctrl+Shift+Z)", 0.0f, EIconSelectionStyle::Icon)};
-    if (CanEdit && (Undo || ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z))) {
-        mImageEditor->Undo(mLayers.size() > 1);
-    } else if (CanRedo && (Redo || ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y) || ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))) {
-        mImageEditor->Redo(mLayers.size() > 1);
+    if (CanUndo && (Undo || (!ImGui::GetIO().WantTextInput && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z)))) {
+        if (mFloatingImage) {
+            UndoPixelEdit();
+        } else {
+            mImageEditor->Undo(mLayers.size() > 1);
+        }
+    } else if (CanRedo && (Redo || (!ImGui::GetIO().WantTextInput && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y) || ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))))) {
+        if (mFloatingImage) {
+            RedoPixelEdit();
+        } else {
+            mImageEditor->Redo(mLayers.size() > 1);
+        }
     }
     PlaceItem(DropdownWidth);
     if (IconButton("Edit", EIcon::Marquee, false, CanEdit, true, "Selection and clipboard")) {
@@ -654,14 +869,15 @@ void FTextureEditorToolkit::DrawChannelButtons() {
     }};
 
     const bool CanInspect{TextureImageTools::IsInspectorReady()};
+    const bool SingleChannel{mPreviewTexture->GetFormat() == Asset::ETextureFormat::R32Float && (mFloatingImage || mShowSaved)};
     ImGui::BeginGroup();
     ImGui::BeginDisabled(!CanInspect);
-    for (int Index{}; Index < static_cast<int>(std::size(Labels)); ++Index) {
+    for (int Index{}; Index < (SingleChannel ? 2 : static_cast<int>(std::size(Labels))); ++Index) {
         const auto View{static_cast<EChannelView>(Index - 1)};
         if (Index != 0) {
             ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
         }
-        if (EditorStyle::Button(Labels[Index], {}, mChannelView == View)) {
+        if (EditorStyle::Button(SingleChannel && Index == 0 ? "Gray" : Labels[Index], {}, mChannelView == View)) {
             Select(View);
         }
         ImGui::SetItemTooltip("%s", Tooltips[Index]);
@@ -669,7 +885,7 @@ void FTextureEditorToolkit::DrawChannelButtons() {
     ImGui::EndDisabled();
     ImGui::EndGroup();
 
-    if (CanInspect && !ImGui::GetIO().WantTextInput && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && ImGui::Shortcut(ImGuiKey_A)) {
+    if (CanInspect && !SingleChannel && !ImGui::GetIO().WantTextInput && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && ImGui::Shortcut(ImGuiKey_A)) {
         Select(EChannelView::Alpha);
     }
 }
@@ -831,9 +1047,10 @@ void FTextureEditorToolkit::DrawTools(bool ReadOnly, bool Horizontal) {
         }
         const auto& Button{Buttons[Index]};
         const bool PicksColor{!Button.mTool};
-        const bool Enabled{PicksColor ? CanPickColor : !ReadOnly || Button.mTool == ECanvasTool::Hand || Button.mTool == ECanvasTool::Zoom};
+        const bool SelectPixel{mFloatingImage && !mShowSaved && Button.mTool == ECanvasTool::Select};
+        const bool Enabled{PicksColor ? CanPickColor : !ReadOnly || SelectPixel || Button.mTool == ECanvasTool::Hand || Button.mTool == ECanvasTool::Zoom};
         const bool Selected{PicksColor ? mPickingColor : Button.mTool == mTool};
-        const bool Clicked{EditorStyle::IconButton(Button.mName, Button.mIcon, Selected, Enabled, false, Button.mHint, 0.0f, PicksColor ? EIconSelectionStyle::Icon : EIconSelectionStyle::Background)};
+        const bool Clicked{EditorStyle::IconButton(Button.mName, Button.mIcon, Selected, Enabled, false, SelectPixel ? "Select pixel (M)" : Button.mHint, 0.0f, PicksColor ? EIconSelectionStyle::Icon : EIconSelectionStyle::Background)};
         if (Enabled && (Clicked || (!ImGui::GetIO().WantTextInput && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && ImGui::Shortcut(Button.mKey, ImGuiInputFlags_RouteFocused | ImGuiInputFlags_RouteFromRootWindow)))) {
             mImageEditor->CommitFloatingPaste();
             if (PicksColor) {
@@ -850,6 +1067,11 @@ void FTextureEditorToolkit::DrawTools(bool ReadOnly, bool Horizontal) {
 }
 
 void FTextureEditorToolkit::DrawToolOptions(bool ReadOnly) {
+    if (mFloatingImage && !mShowSaved && mTool != ECanvasTool::Hand && mTool != ECanvasTool::Zoom) {
+        ImGui::SeparatorText("Pixel");
+        ImGui::TextWrapped("Click a pixel to edit its channel values.");
+        return;
+    }
     constexpr const char* Titles[]{"Selection", "Fill", "Brush", "Eraser", "Hand", "Zoom"};
     ImGui::SeparatorText(Titles[static_cast<int>(mTool)]);
     const bool CanEdit{!ReadOnly && !mImageEditor->HasFloatingPaste()};
@@ -885,9 +1107,10 @@ void FTextureEditorToolkit::DrawCanvas(const ImVec2& Size, bool ReadOnly) {
         return Toolkit->DrawCanvasImage({View.mTexture, View.mTextureSize, View.mCanvasMin, View.mCanvasMax, View.mImageMin, View.mImageMax, View.mUVMin, View.mUVMax, 0, View.mHovered}, Stroke);
     };
     Options.mUserData = this;
-    if (mShowSaved && mInspectorTexture) {
-        Options.mReferenceTexture = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(mInspectorTexture.Get()));
-        Options.mReferenceSize = {static_cast<float>(mInspectionWidth), static_cast<float>(mInspectionHeight)};
+    const auto* Native{mShowSaved ? mSavedImage.get() : mFloatingImage.get()};
+    if (Native != nullptr) {
+        Options.mReferenceTexture = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(Native->mView.Get()));
+        Options.mReferenceSize = {static_cast<float>(Native->mInspection.Width), static_cast<float>(Native->mInspection.Height)};
     }
     Options.mTool = mTool <= ECanvasTool::Brush ? static_cast<int>(mTool) : static_cast<int>(ECanvasTool::Brush);
     switch (mZoomRequest) {
@@ -952,7 +1175,7 @@ void FTextureEditorToolkit::DrawCanvasStatus(bool ReadOnly) {
     ImGui::EndDisabled();
 
     const bool Hidden{!mLayers.empty() && !mLayers[mActiveLayer].mState.mVisible};
-    const char* Status{mShowSaved ? "Saved asset" : Hidden ? "Selected layer is hidden" : ReadOnly ? "Preview only" : mDirty ? "Unsaved changes" : "Working image"};
+    const char* Status{mShowSaved ? "Saved asset" : Hidden ? "Selected layer is hidden" : mDirty ? "Unsaved changes" : ReadOnly && !mFloatingImage ? "Preview only" : "Working image"};
     const float Right{ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x};
     if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + ImGui::CalcTextSize(Status).x <= Right) {
         ImGui::SameLine();
@@ -971,6 +1194,12 @@ bool FTextureEditorToolkit::DrawCanvasImage(ImGuiTexInspect::FCanvasView View, c
         }
         View.mTexture = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(mCompositeView.Get()));
     }
+    const FNativeImage* Native{mShowSaved ? mSavedImage.get() : mFloatingImage.get()};
+    if (Native == nullptr && !mDirty && mImagePath.empty() && !mArchiveIndex && !Stroke.mPixels && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && PrepareInspectorTexture()) {
+        Native = mSavedImage.get();
+        View.mTexture = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(Native->mView.Get()));
+    }
+
     if (!TextureImageTools::IsInspectorReady()) {
         if (Composite) {
             ImGui::GetWindowDrawList()->AddImage(View.mTexture, View.mImageMin, View.mImageMax, View.mUVMin, View.mUVMax);
@@ -986,9 +1215,22 @@ bool FTextureEditorToolkit::DrawCanvasImage(ImGuiTexInspect::FCanvasView View, c
     SetCurrentContext(mInspectorContext);
     View.mFlags = ((mShowTooltip || mPickingColor) ? 0 : InspectorFlags_NoTooltip) | (mShowWrap ? InspectorFlags_ShowWrap : 0) | (mForceNearest ? 0 : InspectorFlags_NoForceFilterNearest) | (mFlipX ? InspectorFlags_FlipX : 0) | (mFlipY ? InspectorFlags_FlipY : 0);
     View.mVisibleChannel = static_cast<int>(mChannelView);
+    if (Native != nullptr) {
+        View.mChannelCount = Native->mInspection.ChannelCount;
+        View.mValueScale = Native->mValueScale;
+        View.mValueOffset = Native->mValueOffset;
+        D3D11_SHADER_RESOURCE_VIEW_DESC Description{};
+        Native->mView->GetDesc(&Description);
+        View.mSrgbTexture = DirectX::IsSRGB(Description.Format);
+        if (View.mVisibleChannel >= View.mChannelCount) {
+            View.mVisibleChannel = -1;
+        }
+    }
 
     BufferDesc Pixels{};
-    if (Composite) {
+    if (Native != nullptr) {
+        Pixels = Native->mInspection;
+    } else if (Composite) {
         Pixels.Width = mCompositeWidth;
         Pixels.Height = mCompositeHeight;
         Pixels.Stride = 4;
@@ -1012,16 +1254,22 @@ bool FTextureEditorToolkit::DrawCanvasImage(ImGuiTexInspect::FCanvasView View, c
         }
     }
 
-    const FPixelSample Sample{ImGuiTexInspect::DrawCanvasImage("Inspector", View, Pixels.Data_uint8_t ? &Pixels : nullptr)};
+    const FPixelSample Sample{ImGuiTexInspect::DrawCanvasImage("Inspector", View, Pixels.Data_uint8_t || Pixels.Data_float ? &Pixels : nullptr)};
     mHasPixel = Sample.mValid;
     mPixelColor = Sample.mColor;
     mPixelX = Sample.mX;
     mPixelY = Sample.mY;
     mHasInspectorView = true;
-    if (mPickingColor && Sample.mValid && !ImGui::IsKeyDown(ImGuiKey_Space) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        mImageEditor->SetPaintColor(Sample.mColor);
-        mPickingColor = false;
-        mConsumeColorClick = true;
+    if (Sample.mValid && !ImGui::IsKeyDown(ImGuiKey_Space) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (mFloatingImage && !mShowSaved && mTool != ECanvasTool::Hand && mTool != ECanvasTool::Zoom) {
+            mEditPixelX = Sample.mX;
+            mEditPixelY = Sample.mY;
+            mEditPixelValue = Sample.mColor;
+        } else if (mPickingColor) {
+            mImageEditor->SetPaintColor(Sample.mColor);
+            mPickingColor = false;
+            mConsumeColorClick = true;
+        }
     }
 
     CurrentInspector_SetMaxAnnotations(mAnnotationLimit);
@@ -1043,26 +1291,17 @@ bool FTextureEditorToolkit::DrawCanvasImage(ImGuiTexInspect::FCanvasView View, c
 }
 
 bool FTextureEditorToolkit::PrepareInspectorTexture() {
-    if (mInspectorTexture) {
+    if (mSavedImage && mSavedImage->mView.Get() == mPreviewTexture->GetShaderResourceView()) {
         return true;
     }
 
-    auto* Renderer{mContext->GetRenderer()};
-    const auto Format{IsFloatingTexture(mPreviewTexture->GetFormat()) ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM};
-    DirectX::ScratchImage Pixels{};
-    if (!ReadAssetImage(*Renderer, *mPreviewTexture, Format, Pixels)) {
+    auto Image{std::make_unique<FNativeImage>()};
+    Image->mView = mPreviewTexture->GetShaderResourceView();
+    if (!Image->mView || !ReadAssetPixels(*mContext->GetRenderer(), *mPreviewTexture, Image->mPixels) || !Image->PrepareInspection()) {
         mInspectError = "Could not read the saved texture.";
         return false;
     }
-
-    auto* Device{static_cast<ID3D11Device*>(Renderer->GetNativeDevice())};
-    if (FAILED(DirectX::CreateShaderResourceView(Device, Pixels.GetImages(), Pixels.GetImageCount(), Pixels.GetMetadata(), mInspectorTexture.GetAddressOf()))) {
-        mInspectError = "Could not create the saved texture preview.";
-        return false;
-    }
-
-    mInspectionWidth = static_cast<int>(Pixels.GetMetadata().width);
-    mInspectionHeight = static_cast<int>(Pixels.GetMetadata().height);
+    mSavedImage = std::move(Image);
     mInspectError.clear();
     return true;
 }
@@ -1070,12 +1309,21 @@ bool FTextureEditorToolkit::PrepareInspectorTexture() {
 void FTextureEditorToolkit::DrawProperties(bool ReadOnly) {
     if (mHasPixel) {
         ImGui::Text("Pixel (%d, %d)", mPixelX, mPixelY);
-        ImGui::Text("R %.4f  G %.4f", mPixelColor.x, mPixelColor.y);
-        ImGui::Text("B %.4f  A %.4f", mPixelColor.z, mPixelColor.w);
+        const auto* Native{mShowSaved ? mSavedImage.get() : mFloatingImage.get()};
+        if (Native != nullptr && Native->mInspection.ChannelCount == 1) {
+            ImGui::Text("R %.9g", mPixelColor.x);
+        } else {
+            ImGui::Text("R %.9g  G %.9g", mPixelColor.x, mPixelColor.y);
+            ImGui::Text("B %.9g  A %.9g", mPixelColor.z, mPixelColor.w);
+        }
     } else {
         ImGui::TextUnformatted("Pixel");
         ImGui::TextDisabled("Hover over the image");
         ImGui::Spacing();
+    }
+
+    if (mFloatingImage && !mShowSaved) {
+        DrawPixelEditor();
     }
 
     if (ImGui::BeginTabBar("Properties Tabs")) {
@@ -1513,12 +1761,10 @@ void FTextureEditorToolkit::DrawAssetProperties() {
             } else if (!mImagePath.empty()) {
                 ImGui::TextWrapped("Source  %s", Core::FilePath::ToGenericUtf8(mImagePath.filename()).c_str());
             }
-            if (IsFloatingTexture(Format)) {
-                ImGui::TextWrapped("The working image uses 8-bit channels. Show Saved displays floating-point pixels.");
-            }
         }
-        if (Format == ETextureFormat::BC7) {
-            ImGui::Checkbox("Keep BC7 on Save", &mPreserveBC7);
+        if (mFloatingImage) {
+            ImGui::Text("Working image  %d x %d", mFloatingImage->mInspection.Width, mFloatingImage->mInspection.Height);
+            ImGui::Text("Working channels  %u", static_cast<unsigned>(mFloatingImage->mInspection.ChannelCount));
         }
         EditorStyle::DrawFieldLabel("Export Channels");
         ImGui::Combo("##ExportChannels", &mExportChannels, "Source\0RGBA\0RGB\0Alpha\0");
@@ -1591,7 +1837,7 @@ void FTextureEditorToolkit::DrawInspectorOptions() {
     }
     if (ImGui::CollapsingHeader("Annotations")) {
         ImGui::Checkbox("Pixel Values", &mShowValues);
-        if (mShowValues) {
+        if (mShowValues && !(mShowSaved ? mSavedImage && mSavedImage->mInspection.Data_float : mFloatingImage != nullptr)) {
             EditorStyle::DrawFieldLabel("Format");
             ImGui::Combo("##ValueFormat", &mAnnotationFormat, "RGBA Hex\0Hex Bytes\0Decimal Bytes\0Float\0");
         }
@@ -1623,9 +1869,134 @@ void FTextureEditorToolkit::DrawInspectorOptions() {
     }
 }
 
+bool FTextureEditorToolkit::SetFloatingImage(DirectX::ScratchImage& Pixels, bool FromAsset) {
+    const auto* Source{Pixels.GetImage(0, 0, 0)};
+    if (Source == nullptr || !IsClipboardImageSize(Source->width, Source->height)) {
+        return false;
+    }
+
+    auto Image{std::make_unique<FNativeImage>()};
+    const auto Format{GetTextureFormat(*mPreviewTexture)};
+    if (!ConvertImage(*Source, Format, Image->mPixels) || !Image->PrepareInspection()) {
+        return false;
+    }
+
+    const auto* Base{Image->mPixels.GetImage(0, 0, 0)};
+    D3D11_TEXTURE2D_DESC Description{};
+    Description.Width = static_cast<UINT>(Base->width);
+    Description.Height = static_cast<UINT>(Base->height);
+    Description.MipLevels = 1;
+    Description.ArraySize = 1;
+    Description.Format = Format;
+    Description.SampleDesc.Count = 1;
+    Description.Usage = D3D11_USAGE_DEFAULT;
+    Description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA Data{Base->pixels, static_cast<UINT>(Base->rowPitch), 0};
+    auto* Device{static_cast<ID3D11Device*>(mContext->GetRenderer()->GetNativeDevice())};
+    ComPtr<ID3D11Texture2D> Texture{};
+    if (FAILED(Device->CreateTexture2D(&Description, &Data, Texture.GetAddressOf())) || FAILED(Device->CreateShaderResourceView(Texture.Get(), nullptr, Image->mView.GetAddressOf()))) {
+        return false;
+    }
+
+    ResetLayers(std::make_unique<ImGui::ImageEditor>(false, true, true, true));
+    ResetFloatingImage();
+    mFloatingImage = std::move(Image);
+    if (FromAsset) {
+        mSavedPixelEditPosition = 0;
+    }
+    mDirty = !FromAsset;
+    mShowSaved = false;
+    mChannelView = EChannelView::RGBA;
+    mPreviousChannelView = EChannelView::RGBA;
+    mTool = ECanvasTool::Select;
+    return true;
+}
+
+void FTextureEditorToolkit::DrawPixelEditor() {
+    if (mEditPixelX < 0) {
+        return;
+    }
+
+    ImGui::SeparatorText("Edit Pixel");
+    ImGui::Text("Selected (%d, %d)", mEditPixelX, mEditPixelY);
+    constexpr const char* Labels[]{"R", "G", "B", "A"};
+    constexpr const char* Inputs[]{"##PixelR", "##PixelG", "##PixelB", "##PixelA"};
+    float* Values[]{&mEditPixelValue.x, &mEditPixelValue.y, &mEditPixelValue.z, &mEditPixelValue.w};
+    bool Apply{};
+    for (int Channel{}; Channel < mFloatingImage->mInspection.ChannelCount; ++Channel) {
+        EditorStyle::DrawFieldLabel(Labels[Channel]);
+        ImGui::InputFloat(Inputs[Channel], Values[Channel], 0.0f, 0.0f, "%.9g");
+        Apply |= ImGui::IsItemDeactivatedAfterEdit() && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter));
+    }
+    if (EditorStyle::Button("Apply Pixel") || Apply) {
+        EditPixel();
+    }
+}
+
+void FTextureEditorToolkit::EditPixel() {
+    const ImVec4 Before{mFloatingImage->ReadPixel(mEditPixelX, mEditPixelY)};
+    const float Values[]{mEditPixelValue.x, mEditPixelValue.y, mEditPixelValue.z, mEditPixelValue.w};
+    const float Previous[]{Before.x, Before.y, Before.z, Before.w};
+    const bool Half{mFloatingImage->mPixels.GetMetadata().format == DXGI_FORMAT_R16G16B16A16_FLOAT};
+    for (int Channel{}; Channel < mFloatingImage->mInspection.ChannelCount; ++Channel) {
+        if (std::memcmp(Values + Channel, Previous + Channel, sizeof(float)) != 0 && (!std::isfinite(Values[Channel]) || (Half && std::abs(Values[Channel]) > 65504.0f))) {
+            mEditError = "Enter a finite value within the texture format's range.";
+            return;
+        }
+    }
+
+    auto* Context{static_cast<ID3D11DeviceContext*>(mContext->GetRenderer()->GetNativeContext())};
+    mFloatingImage->WritePixel(*Context, mEditPixelX, mEditPixelY, mEditPixelValue);
+    mEditPixelValue = mFloatingImage->ReadPixel(mEditPixelX, mEditPixelY);
+    if (std::memcmp(&Before, &mEditPixelValue, sizeof(ImVec4)) != 0) {
+        if (mSavedPixelEditPosition && *mSavedPixelEditPosition > mPixelEditPosition) {
+            mSavedPixelEditPosition.reset();
+        }
+        mPixelEdits.resize(mPixelEditPosition);
+        mPixelEdits.push_back({mEditPixelX, mEditPixelY, Before, mEditPixelValue});
+        ++mPixelEditPosition;
+    }
+    mDirty = mSavedPixelEditPosition != mPixelEditPosition;
+    mEditError.clear();
+}
+
+void FTextureEditorToolkit::UndoPixelEdit() {
+    const auto& Edit{mPixelEdits[--mPixelEditPosition]};
+    auto* Context{static_cast<ID3D11DeviceContext*>(mContext->GetRenderer()->GetNativeContext())};
+    mFloatingImage->WritePixel(*Context, Edit.mX, Edit.mY, Edit.mBefore);
+    mEditPixelX = Edit.mX;
+    mEditPixelY = Edit.mY;
+    mEditPixelValue = Edit.mBefore;
+    mDirty = mSavedPixelEditPosition != mPixelEditPosition;
+}
+
+void FTextureEditorToolkit::RedoPixelEdit() {
+    const auto& Edit{mPixelEdits[mPixelEditPosition++]};
+    auto* Context{static_cast<ID3D11DeviceContext*>(mContext->GetRenderer()->GetNativeContext())};
+    mFloatingImage->WritePixel(*Context, Edit.mX, Edit.mY, Edit.mAfter);
+    mEditPixelX = Edit.mX;
+    mEditPixelY = Edit.mY;
+    mEditPixelValue = Edit.mAfter;
+    mDirty = mSavedPixelEditPosition != mPixelEditPosition;
+}
+
+void FTextureEditorToolkit::ResetFloatingImage() {
+    mFloatingImage.reset();
+    mPixelEdits.clear();
+    mPixelEditPosition = 0;
+    mSavedPixelEditPosition.reset();
+    mEditPixelX = -1;
+}
+
 bool FTextureEditorToolkit::LoadTextureForEditing() {
     const auto& SavedLayers{mPreviewTexture->GetEditorLayerData()};
-    if (SavedLayers.empty()) {
+    if (IsFloatingTexture(mPreviewTexture->GetFormat())) {
+        DirectX::ScratchImage Pixels{};
+        if (!ReadAssetPixels(*mContext->GetRenderer(), *mPreviewTexture, Pixels) || !SetFloatingImage(Pixels, true)) {
+            mEditError = "Could not read this floating-point texture for editing.";
+            return false;
+        }
+    } else if (SavedLayers.empty()) {
         DirectX::ScratchImage Pixels{};
         if (!ReadAssetImage(*mContext->GetRenderer(), *mPreviewTexture, DXGI_FORMAT_R8G8B8A8_UNORM, Pixels)) {
             mEditError = "Could not read this texture for editing.";
@@ -1643,7 +2014,9 @@ bool FTextureEditorToolkit::LoadTextureForEditing() {
         mEditError = "Could not read the saved texture layers.";
         return false;
     }
-    RecordSavedLayers();
+    if (!mFloatingImage) {
+        RecordSavedLayers();
+    }
     mShowSaved = false;
     mImagePath.clear();
     mArchivePath.clear();
@@ -1692,18 +2065,19 @@ bool FTextureEditorToolkit::SaveTexture() {
     }
     auto Updated{CoreUObject::NewObject<Asset::UTexture2D>()};
     auto* Device{static_cast<ID3D11Device*>(mContext->GetRenderer()->GetNativeDevice())};
-    if (mPreviewTexture->GetFormat() == Asset::ETextureFormat::BC7 && mPreserveBC7) {
+    if (mPreviewTexture->GetFormat() == Asset::ETextureFormat::BC7) {
         int Width{};
         int Height{};
         mImageEditor->getImageInfo(&Width, &Height, nullptr);
         if (Width % 4 != 0 || Height % 4 != 0) {
-            mEditError = "BC7 requires width and height divisible by four. Clear Keep BC7 to save this size as RGBA8.";
+            mEditError = "BC7 requires width and height divisible by four.";
             return false;
         }
     }
     DirectX::ScratchImage Pixels{};
     Core::FString Layers{};
-    if (!ReadCompositeImage(Pixels) || !SaveLayers(Layers) || !PrepareUpdatedTexture(Pixels, *mPreviewTexture, Device, *Updated, mPreserveBC7)) {
+    const bool Prepared{mFloatingImage ? PrepareUpdatedTexture(mFloatingImage->mPixels, *mPreviewTexture, Device, *Updated) : ReadCompositeImage(Pixels) && SaveLayers(Layers) && PrepareUpdatedTexture(Pixels, *mPreviewTexture, Device, *Updated)};
+    if (!Prepared) {
         mEditError = "Could not prepare the edited texture for saving.";
         mContext->AddLog(mEditError);
         return false;
@@ -1717,8 +2091,13 @@ bool FTextureEditorToolkit::SaveTexture() {
     }
 
     TextureImageTools::RetireTexture(std::move(Previous));
-    TextureImageTools::RetireTexture(std::move(mInspectorTexture));
-    RecordSavedLayers();
+    mSavedImage.reset();
+    if (mFloatingImage) {
+        mSavedPixelEditPosition = mPixelEditPosition;
+        mDirty = false;
+    } else {
+        RecordSavedLayers();
+    }
     mEditError.clear();
     NotifyChanged();
     return true;
@@ -1754,13 +2133,21 @@ void FTextureEditorToolkit::ReloadImage() {
 
 void FTextureEditorToolkit::LoadImage(const std::filesystem::path& Path) {
     auto Editor{std::make_unique<ImGui::ImageEditor>(false, true, true, true)};
-    if (!LoadExternalImage(*Editor, Path)) {
-        mEditError = "Could not open " + Core::FilePath::ToUtf8(Path);
-        return;
+    if (IsFloatingTexture(mPreviewTexture->GetFormat())) {
+        DirectX::ScratchImage Pixels{};
+        if ((!DecodeImage(Path, Pixels) && !(LoadExternalImage(*Editor, Path) && ReadEditorImage(*Editor, Pixels))) || !SetFloatingImage(Pixels, false)) {
+            mEditError = "Could not open " + Core::FilePath::ToUtf8(Path);
+            return;
+        }
+    } else {
+        if (!LoadExternalImage(*Editor, Path)) {
+            mEditError = "Could not open " + Core::FilePath::ToUtf8(Path);
+            return;
+        }
+        ResetLayers(std::move(Editor));
+        RefreshEditState();
     }
-    ResetLayers(std::move(Editor));
     mShowSaved = false;
-    RefreshEditState();
     mImagePath = Path;
     mArchivePath.clear();
     mArchiveEntries.clear();
@@ -1817,14 +2204,32 @@ void FTextureEditorToolkit::DrawArchivePicker() {
 }
 
 void FTextureEditorToolkit::LoadArchiveImage(const std::filesystem::path& Archive, const Core::TArray<Core::FString>& Entries, std::size_t Index) {
-    auto Editor{std::make_unique<ImGui::ImageEditor>(false, true, true, true)};
-    if (Index >= Entries.size() || !LoadArchivedImage(*Editor, Archive, Entries[Index])) {
+    if (Index >= Entries.size()) {
+        return;
+    }
+
+    const auto Entry{ReadArchiveImage(Archive, Entries[Index])};
+    if (Entry.empty()) {
         mEditError = "Could not open the image in the ZIP archive.";
         return;
     }
-    ResetLayers(std::move(Editor));
+
+    auto Editor{std::make_unique<ImGui::ImageEditor>(false, true, true, true)};
+    if (IsFloatingTexture(mPreviewTexture->GetFormat())) {
+        DirectX::ScratchImage Pixels{};
+        if ((!DecodeImage(Entry, GetArchiveImageType(Entries[Index]), Pixels) && !(LoadArchivedImage(*Editor, Entry, Entries[Index]) && ReadEditorImage(*Editor, Pixels))) || !SetFloatingImage(Pixels, false)) {
+            mEditError = "Could not open the image in the ZIP archive.";
+            return;
+        }
+    } else {
+        if (!LoadArchivedImage(*Editor, Entry, Entries[Index])) {
+            mEditError = "Could not open the image in the ZIP archive.";
+            return;
+        }
+        ResetLayers(std::move(Editor));
+        RefreshEditState();
+    }
     mShowSaved = false;
-    RefreshEditState();
     mArchivePath = Archive;
     mArchiveEntries = Entries;
     mArchiveIndex = Index;
@@ -1861,7 +2266,7 @@ void FTextureEditorToolkit::BrowseImage(int Offset) {
 }
 
 void FTextureEditorToolkit::ExportImage() {
-    const auto Initial{(mImagePath.empty() ? mContext->GetProject()->GetRootPath() / GetAssetPath().filename() : mImagePath).replace_extension(L".png")};
+    const auto Initial{(mImagePath.empty() ? mContext->GetProject()->GetRootPath() / GetAssetPath().filename() : mImagePath).replace_extension(mFloatingImage ? L".dds" : L".png")};
     const auto Path{ChooseExport(Initial)};
     if (Path.empty()) {
         return;
@@ -1872,9 +2277,20 @@ void FTextureEditorToolkit::ExportImage() {
     const int ChannelCount{Channels[mExportChannels]};
     const auto Extension{Core::FilePath::ToLowerExtension(Path)};
     bool Saved{};
-    if (Extension == L".tiff" || Extension == L".tif") {
+    if (Extension == L".dds") {
+        DirectX::ScratchImage Working{};
+        if (mFloatingImage || ReadCompositeImage(Working)) {
+            auto Texture{CoreUObject::NewObject<Asset::UTexture2D>()};
+            auto& Renderer{*mContext->GetRenderer()};
+            auto* Device{static_cast<ID3D11Device*>(Renderer.GetNativeDevice())};
+            DirectX::ScratchImage Data{};
+            if (PrepareUpdatedTexture(mFloatingImage ? mFloatingImage->mPixels : Working, *mPreviewTexture, Device, *Texture) && ReadAssetPixels(Renderer, *Texture, Data)) {
+                Saved = SUCCEEDED(DirectX::SaveToDDSFile(Data.GetImages(), Data.GetImageCount(), Data.GetMetadata(), DirectX::DDS_FLAGS_NONE, Path.c_str()));
+            }
+        }
+    } else if (Extension == L".tiff" || Extension == L".tif") {
         DirectX::ScratchImage Pixels{};
-        if (ReadCompositeImage(Pixels)) {
+        if (mFloatingImage ? ConvertImage(*mFloatingImage->mPixels.GetImage(0, 0, 0), DXGI_FORMAT_R8G8B8A8_UNORM, Pixels) : ReadCompositeImage(Pixels)) {
             const WICPixelFormatGUID* TargetFormat{ChannelCount == 3 ? &GUID_WICPixelFormat24bppBGR : ChannelCount == 4 ? &GUID_WICPixelFormat32bppBGRA : nullptr};
             if (ChannelCount == 1) {
                 DirectX::ScratchImage Alpha{};
@@ -1896,11 +2312,12 @@ void FTextureEditorToolkit::ExportImage() {
                 Saved = SUCCEEDED(DirectX::SaveToWICFile(*Pixels.GetImage(0, 0, 0), DirectX::WIC_FLAGS_NONE, GUID_ContainerFormatTiff, Path.c_str(), TargetFormat));
             }
         }
-    } else if (NeedsComposite()) {
+    } else if (mFloatingImage || NeedsComposite()) {
         DirectX::ScratchImage Pixels{};
         const auto Name{Core::FilePath::ToUtf8(Path)};
         ImGui::ImageEditor Export{false, true, true, true};
-        Saved = ReadCompositeImage(Pixels) && Export.LoadPixels(Pixels.GetPixels(), static_cast<int>(Pixels.GetMetadata().width), static_cast<int>(Pixels.GetMetadata().height), 4, Name.c_str()) && Export.SaveCopy(Name.c_str(), ChannelCount, mOptimizeRGBA);
+        const bool Read{mFloatingImage ? ConvertImage(*mFloatingImage->mPixels.GetImage(0, 0, 0), DXGI_FORMAT_R8G8B8A8_UNORM, Pixels) : ReadCompositeImage(Pixels)};
+        Saved = Read && Export.LoadPixels(Pixels.GetPixels(), static_cast<int>(Pixels.GetMetadata().width), static_cast<int>(Pixels.GetMetadata().height), 4, Name.c_str()) && Export.SaveCopy(Name.c_str(), ChannelCount, mOptimizeRGBA);
     } else {
         Saved = mImageEditor->SaveCopy(Core::FilePath::ToUtf8(Path).c_str(), ChannelCount, mOptimizeRGBA);
     }

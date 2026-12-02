@@ -13,6 +13,57 @@
 
 namespace Asset {
 
+    namespace {
+        void SerializeInput(Serialization::FMemoryArchive& Archive, Asset::FMaterialExpressionInput& Input) {
+            Archive.Serialize("Expression", Input.mExpression);
+            Archive.Serialize("Output", Input.mOutput);
+        }
+
+        void SerializeGraph(Serialization::FMemoryArchive& Archive, Asset::FMaterialGraph& Graph) {
+            Archive.Serialize("OutputX", Graph.mOutputX);
+            Archive.Serialize("OutputY", Graph.mOutputY);
+            Archive.Serialize("TwoSided", Graph.mTwoSided);
+            SerializeInput(Archive, Graph.mBaseColor);
+            SerializeInput(Archive, Graph.mEmissive);
+
+            Uint32 Count{static_cast<Uint32>(Graph.mExpressions.size())};
+            Archive.Serialize("ExpressionCount", Count);
+
+            if (Archive.HasError() || Count > Asset::FMaterialGraph::MaxExpressions) {
+                Archive.SetError("Invalid material expression count");
+
+                return;
+            }
+
+            if (Archive.IsLoading()) {
+                Graph.mExpressions.resize(Count);
+            }
+
+            for (Asset::FMaterialExpression& Expression : Graph.mExpressions) {
+                Archive.Serialize("Id", Expression.mId);
+                Uint32 Type{static_cast<Uint32>(Expression.mType)};
+                Archive.Serialize("Type", Type);
+                Expression.mType = static_cast<Asset::EMaterialExpression>(Type);
+                Archive.Serialize("X", Expression.mX);
+                Archive.Serialize("Y", Expression.mY);
+                Archive.Serialize("Value", Expression.mValue);
+                Archive.Serialize("Components", Expression.mComponents);
+                Archive.Serialize("Mask", Expression.mMask);
+                Archive.Serialize("ParameterName", Expression.mName);
+                bool HasTexture{Expression.mTexture.IsValid()};
+                Archive.Serialize("HasTexture", HasTexture);
+
+                if (HasTexture) {
+                    Archive.Serialize("Texture", Expression.mTexture);
+                }
+
+                for (Asset::FMaterialExpressionInput& Input : Expression.mInputs) {
+                    SerializeInput(Archive, Input);
+                }
+            }
+        }
+    }
+
     /**
      * @brief 기본 설정으로 FMaterialAssetData 객체를 초기화합니다.
      */
@@ -39,24 +90,35 @@ namespace Asset {
 		  mShininess{Material.GetShininess()},
 		  mNormalStrength{Material.GetNormalStrength()},
 		  mTwoSided{Material.IsTwoSided()},
-		  mBlendMode{Material.GetBlendMode()} {
+		  mBlendMode{Material.GetBlendMode()},
+		  mMaterialGraph{Material.GetMaterialGraph()} {
     }
 
     /**
      * @brief 재질 설정을 바이너리 아카이브에 기록하거나 읽고 지원하지 않는 버전을 거부합니다.
      */
     void Asset::FMaterialAssetData::Serialize(Serialization::FMemoryArchive& Archive) {
-        Uint32 Version{4};
+        Uint32 Version{mMaterialGraph ? 5u : 4u};
 
         Archive.Serialize("Version", Version);
 
-        if (Archive.HasError() || Version < 1 || Version > 4) {
+        if (Archive.HasError() || Version < 1 || Version > 5) {
             Archive.SetError("Unsupported material asset version");
 
             return;
         }
 
         Archive.Serialize("Name", mName);
+
+        if (Version == 5) {
+            if (Archive.IsLoading()) {
+                mMaterialGraph.emplace();
+            }
+
+            SerializeGraph(Archive, *mMaterialGraph);
+
+            return;
+        }
 
         if (Version >= 4) {
             Archive.Serialize("Shader", mShaderGuid);
@@ -109,6 +171,12 @@ namespace Asset {
      * @brief 저장한 재질 설정을 각 Setter의 검증을 거쳐 런타임 재질에 적용합니다.
      */
     bool Asset::FMaterialAssetData::ApplyTo(Asset::UMaterial& Material, Core::FString& Error, Asset::FAssetManager* Assets) const {
+        if (mMaterialGraph) {
+            Uint32 ErrorExpression{};
+
+            return Assets != nullptr && Material.SetName(mName) && Material.SetMaterialGraph(mMaterialGraph, *Assets, Error, ErrorExpression);
+        }
+
         CoreUObject::TObjectRef<RenderCore::UShader> Shader{};
 
         if (mShaderGuid.IsValid()) {
@@ -142,6 +210,13 @@ namespace Asset {
             Error = "Invalid material asset name";
 
             return false;
+        }
+
+        if (mMaterialGraph) {
+            Asset::FMaterialGraphProgram Program{};
+            Uint32 ErrorExpression{};
+
+            return mMaterialGraph->Build(Program, Error, ErrorExpression);
         }
 
         for (const Core::FString* Reference : {&mLegacyShaderPath, &mBaseColorTexturePath, &mNormalMapTexturePath, &mSpecularTexturePath, &mEmissiveTexturePath, &mReflectionTexturePath}) {

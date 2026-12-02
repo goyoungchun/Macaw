@@ -9,6 +9,7 @@
 #include "FFontAtlas.h"
 #include "Asset/UTexture2D.h"
 #include "Core/Math/FMatrix.h"
+#include "Core/Math/FVector2.h"
 #include "RenderCore/TConstantBuffer.h"
 #include "RenderCore/TVertexBuffer.h"
 
@@ -76,6 +77,9 @@ namespace Renderer {
          */
         bool Draw(ID3D11DeviceContext* Context, const Engine::FDrawText& Text, const Engine::FSceneView& View);
 
+		// 뷰포트 크기만으로 화면 공간 텍스트를 그리는 함수
+		bool DrawScreenSpace(ID3D11DeviceContext* Context, const Engine::FDrawText& Text, const FVector2& ViewportSize);
+
         /**
          * @brief 아틀라스와 정점 및 상수 버퍼의 사용량을 반환합니다.
          * @return 소유한 GPU 자원의 바이트 수입니다.
@@ -92,6 +96,9 @@ namespace Renderer {
         bool GetBounds(const Core::FString& Text, FVector2& Minimum, FVector2& Maximum) const;
 
     private:
+		// 정점 업로드와 드로우 호출을 공통 처리
+		bool SubmitText(ID3D11DeviceContext* Context, const Core::FString& Text, const FTextConstants& Constants);
+
         /**
          * @brief 글리프 배치와 거리 필드 메타데이터입니다.
          */

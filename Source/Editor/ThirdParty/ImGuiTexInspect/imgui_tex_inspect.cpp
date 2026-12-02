@@ -120,10 +120,12 @@ void SetNextPanelFlags(InspectorFlags setFlags, InspectorFlags clearFlags)
     SetFlag(GContext->NextPanelOptions.ToClear, clearFlags);
 }
 
-static void CacheShaderOptions(Inspector& Panel, int VisibleChannel) {
+static void CacheShaderOptions(Inspector& Panel, const FCanvasView& View) {
     Panel.CachedShaderOptions = Panel.ActiveShaderOptions;
+    const int VisibleChannel{View.mVisibleChannel};
+    auto& Options{Panel.CachedShaderOptions};
+    Options.mSrgbTexture = View.mSrgbTexture;
     if (VisibleChannel >= 0 && VisibleChannel <= 3) {
-        auto& Options{Panel.CachedShaderOptions};
         float Transform[16]{};
         Transform[VisibleChannel * 4] = 1.0f;
         Transform[VisibleChannel * 4 + 1] = 1.0f;
@@ -133,6 +135,19 @@ static void CacheShaderOptions(Inspector& Panel, int VisibleChannel) {
         memcpy(Options.ColorOffset, Offset, sizeof(Offset));
         Options.PremultiplyAlpha = 0.0f;
         Options.DisableFinalAlpha = 0.0f;
+    }
+    for (int Row{}; Row < 4; ++Row) {
+        const float ColorWeight{Options.ColorTransform[Row] + Options.ColorTransform[4 + Row] + Options.ColorTransform[8 + Row]};
+        Options.ColorOffset[Row] += ColorWeight * View.mValueOffset;
+        if (View.mChannelCount == 1) {
+            Options.ColorTransform[Row] = ColorWeight * View.mValueScale;
+            Options.ColorTransform[4 + Row] = 0.0f;
+            Options.ColorTransform[8 + Row] = 0.0f;
+        } else {
+            for (int Column{}; Column < 3; ++Column) {
+                Options.ColorTransform[Column * 4 + Row] *= View.mValueScale;
+            }
+        }
     }
 }
 
@@ -182,7 +197,7 @@ FPixelSample DrawCanvasImage(const char* Name, const FCanvasView& View, const Bu
     Inspector->Scale = Abs(Inspector->TexelsToPixels.Scale);
     Inspector->ActiveShaderOptions.GridWidth = Abs(Inspector->PixelsToTexels.Scale);
     UpdateShaderOptions(Inspector, false);
-    CacheShaderOptions(*Inspector, View.mVisibleChannel);
+    CacheShaderOptions(*Inspector, View);
 
     ImDrawList* DrawList{ImGui::GetWindowDrawList()};
     DrawList->AddCallback(InspectorDrawCallback, Inspector);
@@ -208,7 +223,18 @@ FPixelSample DrawCanvasImage(const char* Name, const FCanvasView& View, const Bu
         const ImVec2 UV{Texel / View.mTextureSize};
         char Label[128]{};
         snprintf(Label, sizeof(Label), "UV (%.5f, %.5f)\nPixel (%d, %d)", UV.x, UV.y, X, Y);
-        ImGui::ColorTooltip(Label, &Color.x, 0);
+        if (Inspector->Buffer.Data_float) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(Label);
+            constexpr const char* Names[]{"R", "G", "B", "A"};
+            const float Values[]{Color.x, Color.y, Color.z, Color.w};
+            for (int Channel{}; Channel < Inspector->Buffer.ChannelCount; ++Channel) {
+                ImGui::Text("%s %.9g", Names[Channel], Values[Channel]);
+            }
+            ImGui::EndTooltip();
+        } else {
+            ImGui::ColorTooltip(Label, &Color.x, 0);
+        }
     }
 
     return {Color, X, Y, true};
@@ -1164,8 +1190,8 @@ ValueText::ValueText(Format format)
         FormatAsFloats = false;
         break;
     case Format::Floats:
-        TextFormatString = "%5.3f\n%5.3f\n%5.3f\n%5.3f";
-        TextColumnCount = 5;
+        TextFormatString = "%.9g\n%.9g\n%.9g\n%.9g";
+        TextColumnCount = 15;
         TextRowCount = 4;
         FormatAsFloats = true;
         break;
@@ -1174,7 +1200,7 @@ ValueText::ValueText(Format format)
 
 void ValueText::DrawAnnotation(ImDrawList *drawList, ImVec2 texel, Transform2D texelsToPixels, ImVec4 value)
 {
-    char buffer[64];
+    char buffer[80]{};
 
     float fontHeight = ImGui::GetFontSize();
     float fontWidth = fontHeight / 2; /* WARNING this is a hack that gets a constant
@@ -1197,7 +1223,7 @@ void ValueText::DrawAnnotation(ImDrawList *drawList, ImVec2 texel, Transform2D t
 
     if (FormatAsFloats)
     {
-        snprintf(buffer, 64, TextFormatString, value.x, value.y, value.z, value.w);
+        snprintf(buffer, sizeof(buffer), TextFormatString, value.x, value.y, value.z, value.w);
     }
     else
     {
@@ -1207,7 +1233,7 @@ void ValueText::DrawAnnotation(ImDrawList *drawList, ImVec2 texel, Transform2D t
         ImU8 g = (ImU8)Round((ImClamp(value.y, 0.0f, 1.0f)) * 255);
         ImU8 b = (ImU8)Round((ImClamp(value.z, 0.0f, 1.0f)) * 255);
         ImU8 a = (ImU8)Round((ImClamp(value.w, 0.0f, 1.0f)) * 255);
-        snprintf(buffer, 64, TextFormatString, r, g, b, a);
+        snprintf(buffer, sizeof(buffer), TextFormatString, r, g, b, a);
     }
 
     // Add text to drawlist!

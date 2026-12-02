@@ -5,6 +5,7 @@
  */
 
 #include "FMaterialEditorToolkit.h"
+#include "FMaterialGraphDocument.h"
 #include "Editor/FEditorToolkitHost.h"
 #include "Core/FilePath.h"
 #include "EditorStyle.h"
@@ -14,8 +15,10 @@
 #include "Engine/FProject.h"
 #include "Engine/PrimitiveMesh.h"
 #include "Asset/UMaterial.h"
+#include "Asset/UTexture2D.h"
 #include "CoreUObject/Reflection/NewObject.h"
 #include "Renderer/Renderer.h"
+#include "TGL/GraphEditor.h"
 #include "Viewer/FMeshViewerContent.h"
 #include <imgui.h>
 #include <utility>
@@ -34,8 +37,11 @@ FMaterialEditorToolkit::FMaterialEditorToolkit(FEditorContext* Context, const st
     FEditorToolkitHost& Host{GetToolkitHost()};
     Host.AddWidget("Preview", "Viewport", [this](float) {
         DrawViewport();
-    });
+    }, EEditorDockRegion::Left);
     Host.GetTabManager().FindTab("Preview")->SetWindowFlags(ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    Host.AddWidget("Graph", "Graph", [this](float) {
+        DrawGraph();
+    });
     Host.AddWidget("Details", "Details", [this](float) {
         DrawDetails();
     },
@@ -45,19 +51,21 @@ FMaterialEditorToolkit::FMaterialEditorToolkit(FEditorContext* Context, const st
         return RequestTabClose();
     });
 
-    if (!mViewer.SetAsset(Material, Asset::EAssetType::Material)) {
-        mViewportError = mViewer.GetError();
-    }
+    ResetGraph();
 }
 
 FMaterialEditorToolkit::~FMaterialEditorToolkit() = default;
 
 void FMaterialEditorToolkit::UpdateEditor(float) {
     GetTab().SetName(EditorStyle::TabIconPadding + Core::FilePath::ToUtf8(GetAssetPath().stem()) + (mMaterialDirty ? "*" : "") + "###MaterialEditor:" + Core::FilePath::ToGenericUtf8(GetAssetPath()));
+
+    if (mGraphNeedsPreview) {
+        CompileGraphPreview();
+    }
 }
 
 bool FMaterialEditorToolkit::SaveMaterial() {
-    if (mEditingMaterial == nullptr || !mContext->GetProject()->GetAssets()->SaveMaterial(GetAssetPath(), *mEditingMaterial, mMaterialError)) {
+    if (mEditingMaterial == nullptr || (mGraphDocument != nullptr && !ApplyGraph()) || !mContext->GetProject()->GetAssets()->SaveMaterial(GetAssetPath(), *mEditingMaterial, mMaterialError)) {
         return false;
     }
 
@@ -66,6 +74,222 @@ bool FMaterialEditorToolkit::SaveMaterial() {
     mContext->AddLog("Saved " + Core::FilePath::ToUtf8(GetAssetPath()));
 
     return true;
+}
+
+bool FMaterialEditorToolkit::ApplyGraph() {
+    if (!mGraphPendingApply) {
+        return true;
+    }
+
+    if ((!mGraphPreviewCurrent && !CompileGraphPreview()) || !mContext->GetProject()->GetAssets()->ApplyMaterialSettings(*mEditingMaterial, *mGraphPreview, mMaterialError)) {
+        return false;
+    }
+
+    mGraphPendingApply = false;
+    NotifyChanged();
+
+    return true;
+}
+
+bool FMaterialEditorToolkit::CompileGraphPreview() {
+    mGraphNeedsPreview = false;
+    mGraphPreviewCurrent = false;
+
+    auto* Renderer{dynamic_cast<Renderer::FRenderer*>(mContext->GetRenderer())};
+    Asset::FAssetManager& Assets{*mContext->GetProject()->GetAssets()};
+    auto Candidate{CoreUObject::NewObject<Asset::UMaterial>()};
+    Candidate->SetName(mEditingMaterial->GetName());
+    Uint32 ErrorExpression{};
+
+    if (!Candidate->SetMaterialGraph(mGraphDocument->GetGraph(), Assets, mMaterialError, ErrorExpression) || Renderer == nullptr || !Renderer->ValidateMaterialGraph(*Candidate, mMaterialError, ErrorExpression)) {
+        if (mMaterialError.empty()) {
+            mMaterialError = "The material graph renderer is unavailable.";
+        }
+
+        mGraphDocument->SetDiagnostic(ErrorExpression, mMaterialError);
+
+        return false;
+    }
+
+    if (mGraphPreview == nullptr) {
+        if (!mViewer.SetAsset(Candidate.get(), Asset::EAssetType::Material)) {
+            mMaterialError = mViewer.GetError();
+
+            return false;
+        }
+
+        mGraphPreview = std::move(Candidate);
+        auto* Content{static_cast<Viewer::FMeshViewerContent*>(mViewer.GetContent())};
+        mViewportError.clear();
+
+        if (mPreviewPrimitive != Engine::EPrimitiveType::Sphere && !Content->SetMaterialPreviewPrimitive(mPreviewPrimitive, mViewportError)) {
+            mPreviewPrimitive = Engine::EPrimitiveType::Sphere;
+        }
+
+        mNeedsFrame = true;
+    } else if (!Assets.ApplyMaterialSettings(*mGraphPreview, *Candidate, mMaterialError)) {
+        return false;
+    }
+
+    mGraphDocument->SetDiagnostic(Asset::FMaterialGraph::OutputId, {});
+    mGraphPreviewCurrent = true;
+
+    return true;
+}
+
+void FMaterialEditorToolkit::ResetGraph() {
+    mGraphEditor.reset();
+    mGraphDocument.reset();
+    mGraphTextureReference.clear();
+    mGraphTexturePath.clear();
+    mGraphPendingApply = false;
+    mGraphNeedsPreview = false;
+    mGraphPreviewCurrent = false;
+    mViewportError.clear();
+
+    if (mEditingMaterial == nullptr) {
+        mGraphPreview.reset();
+
+        return;
+    }
+
+    if (const auto& Graph{mEditingMaterial->GetMaterialGraph()}) {
+        mGraphDocument = std::make_unique<FMaterialGraphDocument>(*Graph);
+        mGraphEditor = std::make_unique<TGL::FGraphEditor>();
+        mGraphNeedsPreview = true;
+    }
+
+    if (!mViewer.SetAsset(mEditingMaterial, Asset::EAssetType::Material)) {
+        mViewportError = mViewer.GetError();
+
+        return;
+    }
+
+    mGraphPreview.reset();
+    mPreviewPrimitive = Engine::EPrimitiveType::Sphere;
+    mNeedsFrame = true;
+}
+
+void FMaterialEditorToolkit::TrackGraphEdit(const TGL::FEditResult& Edit) {
+    if (Edit.mStatus == TGL::EEditStatus::Applied) {
+        mMaterialDirty = true;
+        mGraphPendingApply = true;
+        mGraphNeedsPreview = true;
+        mGraphPreviewCurrent = false;
+    }
+
+    if (!Edit.mMessage.empty()) {
+        mMaterialError = Edit.mMessage;
+    }
+}
+
+void FMaterialEditorToolkit::DrawGraph() {
+    if (mEditingMaterial == nullptr) {
+        return;
+    }
+
+    const bool CanEdit{mContext->CanEditWorld()};
+    ImGui::BeginDisabled(!CanEdit);
+
+    if (mGraphDocument == nullptr) {
+        if (EditorStyle::Button("Create Graph")) {
+            Asset::FMaterialGraph Graph{};
+            Graph.mTwoSided = mEditingMaterial->IsTwoSided();
+            mGraphDocument = std::make_unique<FMaterialGraphDocument>(Graph);
+            mGraphEditor = std::make_unique<TGL::FGraphEditor>();
+            TrackGraphEdit({TGL::EEditStatus::Applied});
+        }
+
+        ImGui::EndDisabled();
+
+        return;
+    }
+
+    if (EditorStyle::Button("Compile Preview")) {
+        CompileGraphPreview();
+    }
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!mGraphPendingApply);
+
+    if (EditorStyle::Button("Apply")) {
+        ApplyGraph();
+    }
+
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!mMaterialDirty);
+
+    if (EditorStyle::Button("Save")) {
+        SaveMaterial();
+    }
+
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+
+    if (EditorStyle::Button("Fit")) {
+        mGraphEditor->Fit();
+    }
+
+    if (!mMaterialError.empty()) {
+        ImGui::TextWrapped("%s", mMaterialError.c_str());
+    }
+
+    const TGL::FGraphEvents Events{mGraphEditor->Draw("MaterialGraph", *mGraphDocument, *mGraphDocument, CanEdit ? mGraphDocument.get() : nullptr)};
+
+    if (Events.mEdit) {
+        TrackGraphEdit(*Events.mEdit);
+    }
+}
+
+void FMaterialEditorToolkit::DrawGraphDetails() {
+    const TGL::FEditResult Edit{mGraphEditor->DrawDetails(*mGraphDocument, mContext->CanEditWorld() ? mGraphDocument.get() : nullptr, [this](const TGL::FPropertyView& Property, TGL::FPropertyValue& Value) {
+        if (Property.mCustomEditor != "Texture") {
+            return false;
+        }
+
+        Core::FString& Reference{std::get<std::string>(Value)};
+        Asset::FAssetManager& Assets{*mContext->GetProject()->GetAssets()};
+
+        if (Reference != mGraphTextureReference) {
+            mGraphTextureReference = Reference;
+            mGraphTexturePath.clear();
+            Core::FGuid Guid{Core::FGuid::Null()};
+            Core::FString Error{};
+
+            if (!Reference.empty() && Core::FGuid::Parse(Reference, Guid)) {
+                const auto Resolved{Assets.FindAssetPath(Guid, Error)};
+
+                if (!Resolved.empty()) {
+                    mGraphTexturePath = Assets.GetRelativePath(Resolved, Error);
+                }
+            }
+        }
+
+        Core::FString Path{mGraphTexturePath};
+
+        if (!mAssetPicker.Draw(*mAssetCatalog, *mThumbnails, "Graph Texture", Path, Asset::EAssetType::Texture, {}, "White (Default)", {}, false)) {
+            return false;
+        }
+
+        if (Path.empty()) {
+            Reference.clear();
+
+            return true;
+        }
+
+        Asset::UTexture2D* Texture{Assets.LoadTexture(Core::FilePath::FromUtf8(Path), mMaterialError)};
+
+        if (Texture == nullptr || !Texture->GetGuid().IsValid()) {
+            return false;
+        }
+
+        Reference = Texture->GetGuid().ToString();
+
+        return true;
+    })};
+    TrackGraphEdit(Edit);
 }
 
 std::optional<FMessageBox::FSavePrompt> FMaterialEditorToolkit::GetClosePrompt() {
@@ -108,6 +332,7 @@ bool FMaterialEditorToolkit::ReloadMaterial() {
     }
 
     mMaterialDirty = false;
+    ResetGraph();
 
     return true;
 }
@@ -304,6 +529,13 @@ void FMaterialEditorToolkit::DrawDetails() {
     }
 
     ImGui::Separator();
+
+    if (mGraphDocument != nullptr) {
+        ImGui::EndDisabled();
+        DrawGraphDetails();
+
+        return;
+    }
 
     const RenderCore::UShader* Shader{mEditingMaterial->GetShader().Get()};
 

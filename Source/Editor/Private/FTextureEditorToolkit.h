@@ -97,6 +97,15 @@ namespace Editor {
             int mHeight{};
         };
 
+        struct FNativeImage;
+
+        struct FPixelEdit {
+            int mX{};
+            int mY{};
+            ImVec4 mBefore{};
+            ImVec4 mAfter{};
+        };
+
     public:
         /**
          * @brief FTextureEditorToolkit의 초기 상태와 전달받은 의존성을 구성합니다.
@@ -158,6 +167,12 @@ namespace Editor {
         bool ReadCompositeImage(DirectX::ScratchImage& Image);
 
         bool PrepareInspectorTexture();
+        bool SetFloatingImage(DirectX::ScratchImage& Pixels, bool FromAsset);
+        void DrawPixelEditor();
+        void EditPixel();
+        void UndoPixelEdit();
+        void RedoPixelEdit();
+        void ResetFloatingImage();
         bool LoadTextureForEditing();
         bool SaveTexture();
         void OpenImage();
@@ -187,8 +202,16 @@ namespace Editor {
         /**
          * @brief 텍스처 이미지의 확대·이동·표시를 담당하는 뷰어입니다.
          */
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mInspectorTexture{};
+        std::unique_ptr<FNativeImage> mSavedImage{};
+        std::unique_ptr<FNativeImage> mFloatingImage{};
         ImGuiTexInspect::Context* mInspectorContext{};
+
+        Core::TArray<FPixelEdit> mPixelEdits{};
+        std::size_t mPixelEditPosition{};
+        std::optional<std::size_t> mSavedPixelEditPosition{};
+        ImVec4 mEditPixelValue{};
+        int mEditPixelX{-1};
+        int mEditPixelY{};
 
         ImGui::ImageEditor* mImageEditor{};
         Core::TArray<FLayer> mLayers{};
@@ -225,9 +248,6 @@ namespace Editor {
         ImVec4 mPixelColor{};
         int mPixelX{};
         int mPixelY{};
-
-        int mInspectionWidth{};
-        int mInspectionHeight{};
 
         int mAnnotationFormat{3};
         int mAnnotationLimit{1000};
@@ -277,7 +297,6 @@ namespace Editor {
         bool mFlipX{};
         bool mFlipY{};
 
-        bool mPreserveBC7{true};
         bool mOptimizeRGBA{};
 
         bool mShowArchivePicker{};

@@ -13,6 +13,8 @@
 #include "FLevelEditorModeManager.h"
 #include "Editor/Widget/FOutlinerWidget.h"
 #include "Editor/Widget/FDetailsWidget.h"
+#include "Editor/Widget/FWorldSettingsWidget.h"
+#include "WorldPartition/FWorldPartitionWidget.h"
 #include "Editor/Widget/FConsoleWidget.h"
 #include "Editor/Widget/FPlaceActorsWidget.h"
 #include "Editor/Widget/FSequencerWidget.h"
@@ -200,6 +202,12 @@ namespace Editor {
          * @brief 액터 상세 속성 위젯입니다.
          */
         Editor::FDetailsWidget mDetailsWidget;
+
+		// 현재 월드의 게임 모드와 물리 및 전환 설정을 표시하는 월드 세팅 위젯
+		Editor::FWorldSettingsWidget mWorldSettingsWidget;
+
+		// 월드 파티션 격자 미리 보기, 수동 빌드, 런타임 디버그 패널 위젯
+		Editor::FWorldPartitionWidget mWorldPartitionWidget;
 
         /**
          * @brief 콘솔 출력과 명령 입력 위젯입니다.

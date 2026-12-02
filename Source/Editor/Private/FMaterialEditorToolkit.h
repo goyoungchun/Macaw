@@ -12,6 +12,7 @@
 #include "Engine/EPrimitiveType.h"
 #include "Viewer/FAssetViewer.h"
 #include "Viewer/FFlyCameraController.h"
+#include <memory>
 
 namespace Asset {
     class UMaterial;
@@ -21,6 +22,12 @@ namespace Editor {
     class FEditorContext;
     class FEditorAssetCatalog;
     class FAssetThumbnailCache;
+    class FMaterialGraphDocument;
+}
+
+namespace TGL {
+    class FGraphEditor;
+    struct FEditResult;
 }
 
 namespace Editor {
@@ -59,6 +66,12 @@ namespace Editor {
          * @return 저장에 성공하면 true입니다.
          */
         bool SaveMaterial();
+        bool ApplyGraph();
+        bool CompileGraphPreview();
+        void ResetGraph();
+        void TrackGraphEdit(const TGL::FEditResult& Edit);
+        void DrawGraph();
+        void DrawGraphDetails();
 
         /**
          * @brief 저장하지 않은 머티리얼 변경의 저장·폐기·취소를 확인합니다.
@@ -145,6 +158,7 @@ namespace Editor {
          */
         Editor::FAssetPicker mAssetPicker{};
 
+        std::unique_ptr<Asset::UMaterial> mGraphPreview{};
         Viewer::FAssetViewer mViewer;
 
         /**
@@ -154,6 +168,13 @@ namespace Editor {
         Engine::EPrimitiveType mPreviewPrimitive{Engine::EPrimitiveType::Sphere};
         Core::FString mViewportError{};
         bool mNeedsFrame{true};
+        std::unique_ptr<Editor::FMaterialGraphDocument> mGraphDocument{};
+        std::unique_ptr<TGL::FGraphEditor> mGraphEditor{};
+        Core::FString mGraphTextureReference{};
+        Core::FString mGraphTexturePath{};
+        bool mGraphPendingApply{};
+        bool mGraphNeedsPreview{};
+        bool mGraphPreviewCurrent{};
     };
 
 }

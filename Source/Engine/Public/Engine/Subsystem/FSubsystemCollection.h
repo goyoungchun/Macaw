@@ -13,6 +13,8 @@
 
 namespace Engine {
 
+	class UWorld;
+
     /** @brief 리플렉션으로 서브시스템 인스턴스를 생성하고 초기화 및 해제 순서를 관리합니다. */
     class FSubsystemCollection final {
     public:
@@ -33,6 +35,18 @@ namespace Engine {
         void Initialize(CoreUObject::UObject& Owner, const CoreUObject::UClass* BaseClass);
         /** @brief 초기화의 역순으로 종료 콜백을 호출하고 서브시스템을 파괴합니다. */
         void Deinitialize();
+
+		// 등록된 월드 서브시스템에 BeginPlay 통지 전달
+		void NotifyWorldBeginPlay();
+
+		// 등록된 게임 인스턴스 서브시스템에 월드 교체 통지 전달
+		void NotifyWorldChanged(Engine::UWorld* PreviousWorld, Engine::UWorld* NextWorld);
+
+		// 등록된 게임 인스턴스 서브시스템 프레임 갱신 호출
+		void TickGameInstanceSubsystems(float DeltaTime);
+
+		// 등록된 월드 서브시스템 프레임 갱신 호출
+		void TickWorldSubsystems(float DeltaTime);
 
         /**
          * @brief 요청한 정확한 리플렉션 타입의 서브시스템을 조회합니다.

@@ -305,24 +305,29 @@ void FEditorDrawerManager::Draw(float DeltaTime) {
 
     const ImGuiWindowFlags Flags{ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | (Open ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs)};
 
-    if (ImGui::Begin(Active->mTab->GetName().c_str(), nullptr, Flags)) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const bool Expanded{ImGui::Begin(Active->mTab->GetName().c_str(), nullptr, Flags)};
+    ImGui::PopStyleVar();
+
+    if (Expanded) {
         if (!PopupOpen) {
             ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-            ImDrawList* Shadow{ImGui::GetWindowDrawList()};
-            Shadow->PushClipRect(Viewport->WorkPos, {Viewport->WorkPos.x + Viewport->WorkSize.x, Viewport->WorkPos.y + Viewport->WorkSize.y}, false);
-            for (int Layer{6}; Layer > 0; --Layer) {
-                const float Spread{static_cast<float>(Layer) * 1.5f * Scale};
-                Shadow->AddRect({Position.x - Spread, Position.y - Spread}, {Position.x + Width + Spread, Bottom + Spread}, IM_COL32(0, 0, 0, 24), 6.0f * Scale + Spread, 0, 1.5f * Scale);
-            }
-            Shadow->PopClipRect();
         }
 
-        ImGui::InvisibleButton("##ResizeDrawer", {std::max(1.0f, ImGui::GetContentRegionAvail().x), 5.0f * Scale});
+        const ImVec2 HeaderPosition{ImGui::GetCursorScreenPos()};
+        const ImRect ResizeArea{{HeaderPosition.x, Position.y}, {HeaderPosition.x + std::max(1.0f, ImGui::GetContentRegionAvail().x), HeaderPosition.y}};
+        const ImGuiID ResizeId{ImGui::GetID("##ResizeDrawer")};
+        bool ResizeHovered{};
+
+        if (ImGui::ItemAdd(ResizeArea, ResizeId, nullptr, ImGuiItemFlags_NoNav)) {
+            ImGui::ButtonBehavior(ResizeArea, ResizeId, &ResizeHovered, nullptr);
+        }
 
         const float Center{Position.x + Width * 0.5f};
-        ImGui::GetWindowDrawList()->AddRectFilled({Center - 20.0f * Scale, Position.y + 4.0f * Scale}, {Center + 20.0f * Scale, Position.y + 6.0f * Scale}, ImGui::GetColorU32(ImGuiCol_Separator), 2.0f * Scale);
+        const float GripCenterY{(ResizeArea.Min.y + ResizeArea.Max.y) * 0.5f};
+        ImGui::GetWindowDrawList()->AddRectFilled({Center - 20.0f * Scale, GripCenterY - Scale}, {Center + 20.0f * Scale, GripCenterY + Scale}, ImGui::GetColorU32(ImGuiCol_Separator), 2.0f * Scale);
 
-        if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
+        if (ResizeHovered || ImGui::IsItemActive()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
         }
 

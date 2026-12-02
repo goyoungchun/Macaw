@@ -284,7 +284,7 @@ namespace Engine {
                 Component->SetQuadsPerSide(QuadsPerSide);
 
                 auto* Tile{Component.get()};
-                if (!Component->SetName("LandscapeComponent_" + std::to_string(X) + "_" + std::to_string(Y)) || !Component->SetTileX(X) || !Component->SetTileY(Y) || !Proxy.AddComponent(std::move(Component)) || !Tile->ShouldCreateRenderState()) {
+                if (!Component->SetName("LandscapeComponent_" + std::to_string(X) + "_" + std::to_string(Y)) || !Component->SetTileX(X) || !Component->SetTileY(Y) || !Proxy.AddComponent(std::move(Component)) || !Tile->ShouldCreateRenderState() || !Proxy.CreateCollisionComponent(*Tile)) {
                     return false;
                 }
             }

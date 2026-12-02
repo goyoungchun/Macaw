@@ -18,9 +18,11 @@
 #include "Core/FilePath.h"
 #include "Engine/FProject.h"
 #include "Engine/FWorldSerializer.h"
+#include "Engine/SceneSerializer.h"
 #include "Engine/ULevel.h"
 #include "Engine/UWorld.h"
 #include "Engine/Particles/ParticleAssets.h"
+#include "Engine/UI/WidgetAssets.h"
 #include "Serialization/JsonArchive.h"
 #include "Asset/UMaterial.h"
 #include "Asset/UTexture2D.h"
@@ -147,8 +149,14 @@ namespace {
     }
 
     bool RewriteJsonAssetReferences(Asset::EAssetType Type, Core::TArray<Uint8>& Payload, const std::function<Core::FString(const Core::FString&, bool)>& Remap, bool& Changed, Core::FString& Error) {
+        std::span<const Uint8> Json{Payload};
+        std::span<const Uint8> Navigation{};
+        if (Type == Asset::EAssetType::Scene && !Engine::FSceneSerializer::SplitPayload(Payload, Json, Navigation, Error)) {
+            return false;
+        }
+
         rapidjson::Document Document{};
-        Document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(reinterpret_cast<const char*>(Payload.data()), Payload.size());
+        Document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(reinterpret_cast<const char*>(Json.data()), Json.size());
         if (Document.HasParseError()) {
             Error = "Invalid asset JSON";
             return false;
@@ -165,6 +173,12 @@ namespace {
                 Error = "Cannot write asset JSON";
                 return false;
             }
+
+            if (Type == Asset::EAssetType::Scene) {
+                const std::span<const Uint8> Updated{reinterpret_cast<const Uint8*>(Buffer.GetString()), Buffer.GetSize()};
+                return Engine::FSceneSerializer::BuildPayload(Updated, Navigation, Payload, Error);
+            }
+
             Payload.assign(Buffer.GetString(), Buffer.GetString() + Buffer.GetSize());
         }
 
@@ -172,7 +186,7 @@ namespace {
     }
 
     bool RewriteAssetReferences(const Asset::FAssetManager& Assets, Asset::EAssetType Type, Core::TArray<Uint8>& Payload, const std::function<Core::FString(const Core::FString&, bool)>& Remap, bool& Changed, Core::FString& Error) {
-        const bool Json{Type == Asset::EAssetType::Scene || Type == Asset::EAssetType::Sequence || Type == Asset::EAssetType::BlendSpace || Type == Asset::EAssetType::AnimGraph || Type == Asset::EAssetType::ParticleSystem};
+        const bool Json{Type == Asset::EAssetType::Scene || Type == Asset::EAssetType::Sequence || Type == Asset::EAssetType::BlendSpace || Type == Asset::EAssetType::AnimGraph || Type == Asset::EAssetType::ParticleSystem || Type == Asset::EAssetType::Widget};
         return Json ? RewriteJsonAssetReferences(Type, Payload, Remap, Changed, Error) : Assets.RewriteBinaryAssetReferences(Type, Payload, Remap, Changed, Error);
     }
 }
@@ -293,15 +307,15 @@ void FContentBrowserWidget::DrawContent() {
     DrawContentBreadcrumbs();
     ImGui::SetNextItemWidth(120.0f);
 
-    const char* FilterName{!mContentFilter.has_value() ? "All Assets" : *mContentFilter == Asset::EAssetType::Mesh         ? "Meshes" : *mContentFilter == Asset::EAssetType::SkeletalMesh ? "Skeletal Meshes" : *mContentFilter == Asset::EAssetType::Skeleton ? "Skeletons" : *mContentFilter == Asset::EAssetType::PhysicsAsset ? "Physics Assets" :*mContentFilter == Asset::EAssetType::Shader ? "Shaders" : *mContentFilter == Asset::EAssetType::Material ? "Materials" : *mContentFilter == Asset::EAssetType::Texture ? "Textures" : *mContentFilter == Asset::EAssetType::Sequence ? "Sequences" : *mContentFilter == Asset::EAssetType::AnimSequence ? "Animation Sequences" : *mContentFilter == Asset::EAssetType::BlendSpace ? "Blend Spaces" : *mContentFilter == Asset::EAssetType::AnimGraph ? "Anim Graphs" : *mContentFilter == Asset::EAssetType::ParticleSystem ? "Particle Systems" : "Scenes"};
+    const char* FilterName{!mContentFilter.has_value() ? "All Assets" : *mContentFilter == Asset::EAssetType::Mesh         ? "Meshes" : *mContentFilter == Asset::EAssetType::SkeletalMesh ? "Skeletal Meshes" : *mContentFilter == Asset::EAssetType::Skeleton ? "Skeletons" : *mContentFilter == Asset::EAssetType::PhysicsAsset ? "Physics Assets" :*mContentFilter == Asset::EAssetType::Shader ? "Shaders" : *mContentFilter == Asset::EAssetType::Material ? "Materials" : *mContentFilter == Asset::EAssetType::Texture ? "Textures" : *mContentFilter == Asset::EAssetType::Sequence ? "Sequences" : *mContentFilter == Asset::EAssetType::AnimSequence ? "Animation Sequences" : *mContentFilter == Asset::EAssetType::BlendSpace ? "Blend Spaces" : *mContentFilter == Asset::EAssetType::AnimGraph ? "Anim Graphs" : *mContentFilter == Asset::EAssetType::ParticleSystem ? "Particle Systems" : *mContentFilter == Asset::EAssetType::Widget ? "Widgets" : "Scenes"};
 
     if (ImGui::BeginCombo("##AssetType", FilterName)) {
         if (ImGui::Selectable("All Assets", !mContentFilter.has_value())) {
             mContentFilter.reset();
         }
 
-        for (Asset::EAssetType Type : {Asset::EAssetType::Mesh, Asset::EAssetType::SkeletalMesh, Asset::EAssetType::Skeleton, Asset::EAssetType::PhysicsAsset, Asset::EAssetType::Material, Asset::EAssetType::Shader, Asset::EAssetType::Texture, Asset::EAssetType::Scene, Asset::EAssetType::Sequence, Asset::EAssetType::AnimSequence, Asset::EAssetType::BlendSpace, Asset::EAssetType::AnimGraph, Asset::EAssetType::ParticleSystem}) {
-            const char* Name{Type == Asset::EAssetType::Mesh ? "Meshes" : Type == Asset::EAssetType::SkeletalMesh ? "Skeletal Meshes" : Type == Asset::EAssetType::Skeleton ? "Skeletons" : Type == Asset::EAssetType::PhysicsAsset ? "Physics Assets" : Type == Asset::EAssetType::Shader ? "Shaders" : Type == Asset::EAssetType::Material ? "Materials" : Type == Asset::EAssetType::Texture ? "Textures" : Type == Asset::EAssetType::Sequence ? "Sequences" : Type == Asset::EAssetType::AnimSequence ? "Animation Sequences" : Type == Asset::EAssetType::BlendSpace ? "Blend Spaces" : Type == Asset::EAssetType::AnimGraph ? "Anim Graphs" : Type == Asset::EAssetType::ParticleSystem ? "Particle Systems" : "Scenes"};
+        for (Asset::EAssetType Type : {Asset::EAssetType::Mesh, Asset::EAssetType::SkeletalMesh, Asset::EAssetType::Skeleton, Asset::EAssetType::PhysicsAsset, Asset::EAssetType::Material, Asset::EAssetType::Shader, Asset::EAssetType::Texture, Asset::EAssetType::Scene, Asset::EAssetType::Sequence, Asset::EAssetType::AnimSequence, Asset::EAssetType::BlendSpace, Asset::EAssetType::AnimGraph, Asset::EAssetType::ParticleSystem, Asset::EAssetType::Widget}) {
+            const char* Name{Type == Asset::EAssetType::Mesh ? "Meshes" : Type == Asset::EAssetType::SkeletalMesh ? "Skeletal Meshes" : Type == Asset::EAssetType::Skeleton ? "Skeletons" : Type == Asset::EAssetType::PhysicsAsset ? "Physics Assets" : Type == Asset::EAssetType::Shader ? "Shaders" : Type == Asset::EAssetType::Material ? "Materials" : Type == Asset::EAssetType::Texture ? "Textures" : Type == Asset::EAssetType::Sequence ? "Sequences" : Type == Asset::EAssetType::AnimSequence ? "Animation Sequences" : Type == Asset::EAssetType::BlendSpace ? "Blend Spaces" : Type == Asset::EAssetType::AnimGraph ? "Anim Graphs" : Type == Asset::EAssetType::ParticleSystem ? "Particle Systems" : Type == Asset::EAssetType::Widget ? "Widgets" : "Scenes"};
 
             if (ImGui::Selectable(Name, mContentFilter == Type)) {
                 mContentFilter = Type;
@@ -1174,6 +1188,10 @@ void FContentBrowserWidget::DrawContentContextMenu(const std::filesystem::path& 
     if (ImGui::MenuItem("New Particle System", nullptr, false, CanEdit)) {
         CreateParticleSystem();
     }
+
+	if (ImGui::MenuItem("New Widget (UI)", nullptr, false, CanEdit)) {
+		CreateWidgetAsset();
+	}
 
     if (ImGui::MenuItem("New Lua Script", nullptr, false, CanEdit)) {
         CreateLuaScript();
@@ -2144,6 +2162,21 @@ void FContentBrowserWidget::CreateParticleSystem() {
 
     mRefreshContent = true;
     mSelectedContentPath = Path;
+}
+
+void FContentBrowserWidget::CreateWidgetAsset() {
+	Core::FString Error{};
+	std::filesystem::path Path{};
+
+	if (Engine::CreateWidgetAsset(*mContext->GetProject()->GetAssets(), mContentDirectory, "Widget", Path, Error) == nullptr) {
+		mContext->AddLog(Error.empty() ? "Cannot create the widget asset" : Error);
+
+		return;
+	}
+
+	mRefreshContent = true;
+	mSelectedContentPath = Path;
+	mAssetEditors.OpenContentAsset(Path, Asset::EAssetType::Widget);
 }
 
 void FContentBrowserWidget::CreateLuaScript() {

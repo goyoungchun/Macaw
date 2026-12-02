@@ -297,6 +297,8 @@ namespace Editor {
             Changed = ImGui::Checkbox("Light Visualizers", &Flags.mLightVisualizers) || Changed;
             Changed = ImGui::Checkbox("Bounding Boxes (AABB)", &Flags.mBounds) || Changed;
             Changed = ImGui::Checkbox("Collision", &Flags.mCollision) || Changed;
+            Changed = ImGui::Checkbox("Navigation", &Flags.mNavigation) || Changed;
+            Changed = ImGui::Checkbox("Movement Paths", &Flags.mMovementPaths) || Changed;
             Changed = ImGui::Checkbox("Grid", &Flags.mGrid) || Changed;
             Changed = ImGui::Checkbox("World Axes", &Flags.mAxes) || Changed;
 
@@ -588,6 +590,16 @@ namespace Editor {
 
                 if (Editor::EditorStyle::LabelButton(PhysicsBodies ? PhysicsBodiesName : "Lit", &ViewModeIcon, true, false, "Toggle Physics Bodies")) {
                     Client->SetViewMode(PhysicsBodies ? Client->GetColorViewMode() : Engine::EViewMode::PhysicsBodies);
+                }
+
+                ImGui::SameLine();
+                if (BeginToolbarPopup("ShowMenu", Editor::EditorStyle::IconButton("Show", Editor::EditorStyle::EIcon::Visible, false, true, true, "표시 플래그"))) {
+                    Engine::FEngineShowFlags Flags{Client->GetShowFlags()};
+                    if (ImGui::Checkbox("Movement Paths", &Flags.mMovementPaths)) {
+                        Client->SetShowFlags(Flags);
+                    }
+
+                    Editor::EditorStyle::EndPopup();
                 }
 
                 ImGui::EndDisabled();

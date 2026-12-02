@@ -15,6 +15,7 @@
 #include "Engine/Tick/FTickFunction.h"
 #include "AActor.generated.h"
 
+struct FBox;
 struct FTransform;
 
 namespace Core {
@@ -23,6 +24,7 @@ namespace Core {
 
 namespace Engine {
 
+    class UGameInstance;
     class UWorld;
     class ULevel;
     class UActorComponent;
@@ -66,6 +68,9 @@ namespace Engine {
          */
         Engine::UWorld* GetWorld() const;
 
+		// 소속 월드의 게임 인스턴스 조회
+		Engine::UGameInstance* GetGameInstance() const;
+
         /**
          * @brief 액터의 직접 외부 객체가 레벨이면 해당 레벨을 반환합니다.
          * @return 레벨의 비소유 주소이며, 레벨 밖의 액터는 nullptr입니다.
@@ -78,7 +83,7 @@ namespace Engine {
          * @return 조건을 만족하거나 작업이 성공하면 true, 그렇지 않으면 false입니다.
          */
         bool AddComponent(std::unique_ptr<Engine::UActorComponent> Component);
-        bool RemoveComponent(Engine::UActorComponent* Component);
+        virtual bool RemoveComponent(Engine::UActorComponent* Component);
 
         /**
          * @brief 액터가 소유한 컴포넌트 목록을 반환합니다.
@@ -262,6 +267,13 @@ namespace Engine {
          */
         void SetVisible(bool Visible);
 
+		// 월드 파티션 공간 스트리밍 대상 여부를 조회 및 설정
+		bool IsSpatiallyLoaded() const;
+		void SetSpatiallyLoaded(bool SpatiallyLoaded);
+
+		// 소유 프리미티브 컴포넌트의 월드 경계 상자를 합산해 반환
+		bool ComputeActorWorldBounds(FBox& OutBounds) const;
+
     protected:
         Engine::UActorComponent* FindDefaultComponent(const CoreUObject::UClass* Class, const Core::FName& Name) const;
 
@@ -369,6 +381,10 @@ namespace Engine {
 
         UPROPERTY(Serialize, Getter = IsEditorTransformLocked, Setter = SetEditorTransformLocked)
         bool mEditorTransformLocked{}; ///< 장면에 저장되는 에디터 변환 잠금 플래그입니다.
+
+		// 월드 파티션 빌드 시 공간 스트리밍 셀 배치 허용 여부
+		UPROPERTY(Edit, Serialize, Category = "World Partition", Getter = IsSpatiallyLoaded, Setter = SetSpatiallyLoaded)
+		bool mIsSpatiallyLoaded{true};
     };
 
 }

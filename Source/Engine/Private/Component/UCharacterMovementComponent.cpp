@@ -1,0 +1,418 @@
+#include "Engine/Component/UCharacterMovementComponent.h"
+#include "Core/Literals/QuantityTypes.h"
+#include "Core/Math/FQuat.h"
+#include "Core/Math/FRotator.h"
+#include "Engine/Collision/FHitResult.h"
+#include "Engine/Component/USceneComponent.h"
+#include "Engine/UWorld.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace Engine {
+
+	namespace {
+		constexpr float StandardGravityZ = 9.81f;
+		constexpr float FloorProbeDistance = 0.08f;
+
+		float NormalizeDeltaAngleDegrees(float DeltaDegrees) {
+			float Wrapped{std::fmod(DeltaDegrees + 180.0f, 360.0f)};
+
+			if (Wrapped < 0.0f) {
+				Wrapped += 360.0f;
+			}
+
+			return Wrapped - 180.0f;
+		}
+	}
+
+	UCharacterMovementComponent::UCharacterMovementComponent() = default;
+
+	UCharacterMovementComponent::~UCharacterMovementComponent() = default;
+
+	void UCharacterMovementComponent::BeginPlay() {
+		Engine::UPawnMovementComponent::BeginPlay();
+
+		if (mMovementMode == Engine::EMovementMode::None) {
+			mMovementMode = Engine::EMovementMode::Walking;
+		}
+	}
+
+	void UCharacterMovementComponent::Tick(float DeltaTime) {
+		Engine::UWorld* World{GetWorld()};
+		const Core::FTime FrameTime{Core::FTime::FromBase(DeltaTime)};
+
+		if (World == nullptr || (World->GetWorldType() != Engine::EWorldType::Game && World->GetWorldType() != Engine::EWorldType::PIE) || !HasBegunPlay() || ShouldSkipUpdate(FrameTime)) {
+			return;
+		}
+
+		const FVector InputVector{ConsumeInputVector()};
+		Engine::UWorld::FDispatchScope Scope{World};
+
+		switch (mMovementMode) {
+			case Engine::EMovementMode::Walking:
+				SimulateWalking(DeltaTime, InputVector);
+				break;
+			case Engine::EMovementMode::Falling:
+				SimulateFalling(DeltaTime, InputVector);
+				break;
+			case Engine::EMovementMode::Flying:
+				SimulateFlying(DeltaTime, InputVector);
+				break;
+			case Engine::EMovementMode::None:
+			default:
+				break;
+		}
+	}
+
+	void UCharacterMovementComponent::EndPlay() {
+		StopMovementImmediately();
+		Engine::UPawnMovementComponent::EndPlay();
+	}
+
+	void UCharacterMovementComponent::StopMovementImmediately() {
+		Engine::UPawnMovementComponent::StopMovementImmediately();
+	}
+
+	Engine::EMovementMode UCharacterMovementComponent::GetMovementMode() const {
+		return mMovementMode;
+	}
+
+	bool UCharacterMovementComponent::SetMovementMode(Engine::EMovementMode Mode) {
+		mMovementMode = Mode;
+
+		if (Mode == Engine::EMovementMode::None) {
+			StopMovementImmediately();
+		}
+
+		return true;
+	}
+
+	bool UCharacterMovementComponent::IsMovingOnGround() const {
+		return mMovementMode == Engine::EMovementMode::Walking;
+	}
+
+	bool UCharacterMovementComponent::IsFalling() const {
+		return mMovementMode == Engine::EMovementMode::Falling;
+	}
+
+	bool UCharacterMovementComponent::IsFlying() const {
+		return mMovementMode == Engine::EMovementMode::Flying;
+	}
+
+	bool UCharacterMovementComponent::DoJump() {
+		if (!IsMovingOnGround()) {
+			return false;
+		}
+
+		FVector Velocity{GetVelocity()};
+		Velocity.z = mJumpZVelocity;
+
+		if (!SetVelocity(Velocity)) {
+			return false;
+		}
+
+		mMovementMode = Engine::EMovementMode::Falling;
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetMaxWalkSpeed() const {
+		return mMaxWalkSpeed;
+	}
+
+	bool UCharacterMovementComponent::SetMaxWalkSpeed(float Speed) {
+		if (!std::isfinite(Speed) || Speed < 0.0f) {
+			return false;
+		}
+
+		mMaxWalkSpeed = Speed;
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetMaxAcceleration() const {
+		return mMaxAcceleration;
+	}
+
+	bool UCharacterMovementComponent::SetMaxAcceleration(float Acceleration) {
+		if (!std::isfinite(Acceleration) || Acceleration < 0.0f) {
+			return false;
+		}
+
+		mMaxAcceleration = Acceleration;
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetBrakingDecelerationWalking() const {
+		return mBrakingDecelerationWalking;
+	}
+
+	bool UCharacterMovementComponent::SetBrakingDecelerationWalking(float Deceleration) {
+		if (!std::isfinite(Deceleration) || Deceleration < 0.0f) {
+			return false;
+		}
+
+		mBrakingDecelerationWalking = Deceleration;
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetJumpZVelocity() const {
+		return mJumpZVelocity;
+	}
+
+	bool UCharacterMovementComponent::SetJumpZVelocity(float VelocityZ) {
+		if (!std::isfinite(VelocityZ) || VelocityZ < 0.0f) {
+			return false;
+		}
+
+		mJumpZVelocity = VelocityZ;
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetGravityScale() const {
+		return mGravityScale;
+	}
+
+	bool UCharacterMovementComponent::SetGravityScale(float Scale) {
+		if (!std::isfinite(Scale) || Scale < 0.0f) {
+			return false;
+		}
+
+		mGravityScale = Scale;
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetAirControl() const {
+		return mAirControl;
+	}
+
+	bool UCharacterMovementComponent::SetAirControl(float Control) {
+		if (!std::isfinite(Control)) {
+			return false;
+		}
+
+		mAirControl = std::clamp(Control, 0.0f, 1.0f);
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetWalkableFloorZ() const {
+		return mWalkableFloorZ;
+	}
+
+	bool UCharacterMovementComponent::SetWalkableFloorZ(float FloorZ) {
+		if (!std::isfinite(FloorZ)) {
+			return false;
+		}
+
+		mWalkableFloorZ = std::clamp(FloorZ, 0.0f, 1.0f);
+
+		return true;
+	}
+
+	bool UCharacterMovementComponent::ShouldOrientRotationToMovement() const {
+		return mOrientRotationToMovement;
+	}
+
+	bool UCharacterMovementComponent::SetOrientRotationToMovement(bool Orient) {
+		mOrientRotationToMovement = Orient;
+
+		return true;
+	}
+
+	float UCharacterMovementComponent::GetRotationRateYaw() const {
+		return mRotationRateYaw;
+	}
+
+	bool UCharacterMovementComponent::SetRotationRateYaw(float RateDegreesPerSecond) {
+		if (!std::isfinite(RateDegreesPerSecond) || RateDegreesPerSecond < 0.0f) {
+			return false;
+		}
+
+		mRotationRateYaw = RateDegreesPerSecond;
+
+		return true;
+	}
+
+	FQuat UCharacterMovementComponent::ComputeNextRotation(const FQuat& CurrentRotation, const FVector& HorizontalVelocity, float DeltaTime) const {
+		if (!mOrientRotationToMovement || HorizontalVelocity.LengthSquared() <= 0.0004f) {
+			return CurrentRotation;
+		}
+
+		const FRotator CurrentRotator{CurrentRotation};
+		const FRotator TargetRotator{HorizontalVelocity.Normalized().Rotation()};
+		const float DeltaYaw{NormalizeDeltaAngleDegrees(TargetRotator.yaw - CurrentRotator.yaw)};
+		const float MaxStep{mRotationRateYaw * DeltaTime};
+		const float AppliedYaw{mRotationRateYaw > 0.0f ? std::clamp(DeltaYaw, -MaxStep, MaxStep) : DeltaYaw};
+
+		return FQuat{FRotator{CurrentRotator.pitch, CurrentRotator.yaw + AppliedYaw, CurrentRotator.roll}};
+	}
+
+	void UCharacterMovementComponent::SimulateWalking(float DeltaTime, const FVector& InputVector) {
+		Engine::USceneComponent* Updated{GetUpdatedComponent()};
+
+		if (Updated == nullptr) {
+			return;
+		}
+
+		FVector HorizontalInput{InputVector.x, InputVector.y, 0.0f};
+		const float InputLength{HorizontalInput.Length()};
+
+		if (InputLength > 1.0f) {
+			HorizontalInput = HorizontalInput / InputLength;
+		}
+
+		FVector Velocity{GetVelocity()};
+		FVector HorizontalVelocity{Velocity.x, Velocity.y, 0.0f};
+
+		if (HorizontalInput.LengthSquared() > 0.0001f) {
+			const FVector DesiredVelocity{HorizontalInput * mMaxWalkSpeed};
+			const FVector VelocityDelta{DesiredVelocity - HorizontalVelocity};
+			const float MaxChange{mMaxAcceleration * DeltaTime};
+			HorizontalVelocity += VelocityDelta.ClampedLength(MaxChange);
+		} else {
+			const float CurrentSpeed{HorizontalVelocity.Length()};
+			const float NextSpeed{std::max(0.0f, CurrentSpeed - mBrakingDecelerationWalking * DeltaTime)};
+			HorizontalVelocity = CurrentSpeed > 0.0001f ? HorizontalVelocity * (NextSpeed / CurrentSpeed) : FVector{};
+		}
+
+		HorizontalVelocity = HorizontalVelocity.ClampedLength(mMaxWalkSpeed);
+		Velocity.x = HorizontalVelocity.x;
+		Velocity.y = HorizontalVelocity.y;
+		Velocity.z = 0.0f;
+
+		const FQuat NextRotation{ComputeNextRotation(Updated->GetTransform().mRotation, HorizontalVelocity, DeltaTime)};
+		const FVector MoveDelta{HorizontalVelocity * DeltaTime};
+		Engine::FHitResult MoveHit{};
+
+		if (!MoveDelta.IsNearlyZero(0.00001f) || NextRotation != Updated->GetTransform().mRotation) {
+			SafeMoveUpdatedComponent(MoveDelta, NextRotation, true, MoveHit);
+
+			if (MoveHit.mBlockingHit) {
+				SlideAlongSurface(MoveDelta, MoveHit);
+			}
+		}
+
+		// 보행 중 바닥 유지 여부를 하향 스윕으로 확인해 낭떠러지에서 낙하로 전환
+		if (mGravityScale > 0.0f && GetUpdatedPrimitive() != nullptr) {
+			const FVector StartLocation{Updated->GetTransform().mLocation};
+			Engine::FHitResult FloorHit{};
+			SafeMoveUpdatedComponent(FVector{0.0f, 0.0f, -FloorProbeDistance}, NextRotation, true, FloorHit);
+
+			if (!FloorHit.mBlockingHit || FloorHit.mNormal.z < mWalkableFloorZ) {
+				mMovementMode = Engine::EMovementMode::Falling;
+			} else if (FloorHit.mTime > 0.0f) {
+				const FVector SnapDelta{FVector{0.0f, 0.0f, StartLocation.z - Updated->GetTransform().mLocation.z}};
+				(void)SnapDelta;
+			}
+		}
+
+		SetVelocity(Velocity);
+	}
+
+	void UCharacterMovementComponent::SimulateFalling(float DeltaTime, const FVector& InputVector) {
+		Engine::USceneComponent* Updated{GetUpdatedComponent()};
+
+		if (Updated == nullptr) {
+			return;
+		}
+
+		FVector HorizontalInput{InputVector.x, InputVector.y, 0.0f};
+		const float InputLength{HorizontalInput.Length()};
+
+		if (InputLength > 1.0f) {
+			HorizontalInput = HorizontalInput / InputLength;
+		}
+
+		FVector Velocity{GetVelocity()};
+		FVector HorizontalVelocity{Velocity.x, Velocity.y, 0.0f};
+
+		if (HorizontalInput.LengthSquared() > 0.0001f && mAirControl > 0.0f) {
+			const FVector DesiredVelocity{HorizontalInput * mMaxWalkSpeed};
+			const FVector VelocityDelta{DesiredVelocity - HorizontalVelocity};
+			const float MaxChange{mMaxAcceleration * mAirControl * DeltaTime};
+			HorizontalVelocity += VelocityDelta.ClampedLength(MaxChange);
+			HorizontalVelocity = HorizontalVelocity.ClampedLength(mMaxWalkSpeed);
+		}
+
+		const float WorldGravityZ{GetWorld() != nullptr ? GetWorld()->GetGravityZ() : -StandardGravityZ};
+		Velocity.x = HorizontalVelocity.x;
+		Velocity.y = HorizontalVelocity.y;
+		Velocity.z += WorldGravityZ * mGravityScale * DeltaTime;
+
+		const FQuat NextRotation{ComputeNextRotation(Updated->GetTransform().mRotation, HorizontalVelocity, DeltaTime)};
+		const FVector MoveDelta{Velocity * DeltaTime};
+		Engine::FHitResult Hit{};
+		SafeMoveUpdatedComponent(MoveDelta, NextRotation, true, Hit);
+
+		if (Hit.mBlockingHit) {
+			if (Hit.mNormal.z >= mWalkableFloorZ && Velocity.z <= 0.0f) {
+				Velocity.z = 0.0f;
+				mMovementMode = Engine::EMovementMode::Walking;
+			} else {
+				if (Hit.mNormal.z < -0.5f && Velocity.z > 0.0f) {
+					Velocity.z = 0.0f;
+				}
+
+				Engine::FHitResult SlideHit{};
+				SlideAlongSurface(MoveDelta, Hit, &SlideHit);
+
+				if (SlideHit.mBlockingHit && SlideHit.mNormal.z >= mWalkableFloorZ && Velocity.z <= 0.0f) {
+					Velocity.z = 0.0f;
+					mMovementMode = Engine::EMovementMode::Walking;
+				}
+			}
+		}
+
+		SetVelocity(Velocity);
+	}
+
+	void UCharacterMovementComponent::SimulateFlying(float DeltaTime, const FVector& InputVector) {
+		Engine::USceneComponent* Updated{GetUpdatedComponent()};
+
+		if (Updated == nullptr) {
+			return;
+		}
+
+		FVector ClampedInput{InputVector};
+		const float InputLength{ClampedInput.Length()};
+
+		if (InputLength > 1.0f) {
+			ClampedInput = ClampedInput / InputLength;
+		}
+
+		FVector Velocity{GetVelocity()};
+
+		if (ClampedInput.LengthSquared() > 0.0001f) {
+			const FVector DesiredVelocity{ClampedInput * mMaxWalkSpeed};
+			Velocity += (DesiredVelocity - Velocity).ClampedLength(mMaxAcceleration * DeltaTime);
+		} else {
+			const float CurrentSpeed{Velocity.Length()};
+			const float NextSpeed{std::max(0.0f, CurrentSpeed - mBrakingDecelerationWalking * DeltaTime)};
+			Velocity = CurrentSpeed > 0.0001f ? Velocity * (NextSpeed / CurrentSpeed) : FVector{};
+		}
+
+		Velocity = Velocity.ClampedLength(mMaxWalkSpeed);
+
+		const FVector HorizontalVelocity{Velocity.x, Velocity.y, 0.0f};
+		const FQuat NextRotation{ComputeNextRotation(Updated->GetTransform().mRotation, HorizontalVelocity, DeltaTime)};
+		const FVector MoveDelta{Velocity * DeltaTime};
+		Engine::FHitResult Hit{};
+
+		if (!MoveDelta.IsNearlyZero(0.00001f) || NextRotation != Updated->GetTransform().mRotation) {
+			SafeMoveUpdatedComponent(MoveDelta, NextRotation, true, Hit);
+
+			if (Hit.mBlockingHit) {
+				SlideAlongSurface(MoveDelta, Hit);
+			}
+		}
+
+		SetVelocity(Velocity);
+	}
+
+}

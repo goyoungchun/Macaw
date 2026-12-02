@@ -3221,7 +3221,7 @@ namespace Asset {
         Asset::FAssetFile::GetIdentity(Target, ExistingType, ExistingGuid, HeaderError);
         Candidate->RestoreGuid(ExistingGuid.IsValid() ? ExistingGuid : Material.GetGuid());
 
-        if (LoadAsset(Material.GetShader().GetGuid(), Error, RenderCore::UShader::StaticClass()) == nullptr || !ValidateAssetIdentity(Target, Candidate->GetGuid(), Error)) {
+        if ((!Material.GetMaterialGraph() && LoadAsset(Material.GetShader().GetGuid(), Error, RenderCore::UShader::StaticClass()) == nullptr) || !ValidateAssetIdentity(Target, Candidate->GetGuid(), Error)) {
             return false;
         }
 
@@ -3272,6 +3272,12 @@ namespace Asset {
      * @brief 캐시 객체의 주소를 유지하면서 머티리얼 설정과 텍스처 참조를 갱신합니다.
      */
     bool Asset::FAssetManager::ApplyMaterialSettings(Asset::UMaterial& Target, const Asset::UMaterial& Source, Core::FString& Error) {
+        Uint32 ErrorExpression{};
+
+        if (!Target.SetMaterialGraph(Source.GetMaterialGraph(), *this, Error, ErrorExpression)) {
+            return false;
+        }
+
         Target.SetName(Source.GetName());
         Target.SetShader(Source.GetShader());
         Target.SetBaseColor(Source.GetBaseColor());
@@ -3291,7 +3297,7 @@ namespace Asset {
         Target.SetEmissiveTexturePath(Source.GetEmissiveTexturePath());
         Target.SetReflectionTexturePath(Source.GetReflectionTexturePath());
 
-        return Target.ResolveShader(*this, Error) && Target.ResolveTexture(*this, Error);
+        return Source.GetMaterialGraph() || (Target.ResolveShader(*this, Error) && Target.ResolveTexture(*this, Error));
     }
 
     /**
@@ -3332,5 +3338,50 @@ namespace Asset {
 
         return Result;
     }
+
+	void Asset::FAssetManager::ReleaseLevelCaches() {
+		mMeshes.clear();
+		mSkeletalMeshes.clear();
+		mSkeletons.clear();
+		mLegacySkeletons.clear();
+		mPhysicsAssets.clear();
+		mAnimSequences.clear();
+		mTextures.clear();
+		mNormalMaps.clear();
+		mMaterials.clear();
+		mSequences.clear();
+		mBlendSpaces.clear();
+		mAnimGraphs.clear();
+		mRegisteredAssets.clear();
+		mRetired.clear();
+	}
+
+	Uint32 Asset::FAssetManager::PruneUnusedMeshes(const Core::TArray<const CoreUObject::UObject*>& ActiveMeshAssets) {
+		Uint32 RemovedCount{};
+
+		for (Core::TMap<Core::FString, std::unique_ptr<Asset::UStaticMesh>>::iterator It{mMeshes.begin()}; It != mMeshes.end();) {
+			const CoreUObject::UObject* Raw{It->second.get()};
+
+			if (Raw != nullptr && std::find(ActiveMeshAssets.begin(), ActiveMeshAssets.end(), Raw) == ActiveMeshAssets.end()) {
+				It = mMeshes.erase(It);
+				++RemovedCount;
+			} else {
+				++It;
+			}
+		}
+
+		for (Core::TMap<Core::FString, std::unique_ptr<Asset::USkeletalMesh>>::iterator It{mSkeletalMeshes.begin()}; It != mSkeletalMeshes.end();) {
+			const CoreUObject::UObject* Raw{It->second.get()};
+
+			if (Raw != nullptr && std::find(ActiveMeshAssets.begin(), ActiveMeshAssets.end(), Raw) == ActiveMeshAssets.end()) {
+				It = mSkeletalMeshes.erase(It);
+				++RemovedCount;
+			} else {
+				++It;
+			}
+		}
+
+		return RemovedCount;
+	}
 
 }

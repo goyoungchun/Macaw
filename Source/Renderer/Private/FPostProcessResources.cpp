@@ -179,7 +179,10 @@ namespace Renderer {
             Constants.mSettings.y = 0.0f;
         }
 
-        if (Family.mViewMode == Engine::EViewMode::DepthOfFieldWeights) {
+		if (Family.mViewMode == Engine::EViewMode::WorldPartitionCells) {
+			Constants.mFogParameters = {Family.mWorldPartitionGridOrigin.x, Family.mWorldPartitionGridOrigin.y, std::max(Family.mWorldPartitionCellSize, 4.0f), 0.0f};
+			Constants.mSettings.x = 5.0f;
+		} else if (Family.mViewMode == Engine::EViewMode::DepthOfFieldWeights) {
             Constants.mSettings.x = 4.0f;
         } else {
             Constants.mSettings.x = Family.mViewMode == Engine::EViewMode::SceneDepth ? 2.0f : !Visualization && Family.mShowFlags.mFXAA ? 3.0f : 0.0f;

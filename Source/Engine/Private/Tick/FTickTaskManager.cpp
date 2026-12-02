@@ -30,16 +30,28 @@ namespace Engine {
         mDeltaTime = DeltaTime;
         mEditorTick = EditorTick;
 
-        Engine::ULevel* Level{World.GetPersistentLevel()};
+        const Core::TArray<Engine::ULevel*> ActiveLevels{World.GetActiveLevels()};
 
-        if (Level == nullptr) {
+        if (ActiveLevels.empty()) {
             return;
         }
 
-        mTaskLevel = &Level->mTickTaskLevel;
-        mTaskLevel->mActiveManager = this;
-        const auto& RegisteredTicks{mTaskLevel->mRegisteredTicks};
-        const Core::TArray<Engine::FTickFunction*> Candidates{RegisteredTicks.begin(), RegisteredTicks.end()};
+		Core::TArray<Engine::FTickFunction*> Candidates{};
+
+		for (Engine::ULevel* Level : ActiveLevels) {
+			if (Level == nullptr) {
+				continue;
+			}
+
+			Engine::FTickTaskLevel* TaskLevel{&Level->mTickTaskLevel};
+			TaskLevel->mActiveManager = this;
+			mTaskLevels.push_back(TaskLevel);
+
+			for (Engine::FTickFunction* Function : TaskLevel->mRegisteredTicks) {
+				Candidates.push_back(Function);
+			}
+		}
+
         QueueTicks(Candidates, Engine::ETickingGroup::PrePhysics);
     }
 
@@ -85,7 +97,11 @@ namespace Engine {
         mDeltaTime = DeltaTime;
         mEditorTick = false;
 
-        if (const Engine::ULevel* Level{World.GetPersistentLevel()}) {
+        for (const Engine::ULevel* Level : World.GetActiveLevels()) {
+			if (Level == nullptr) {
+				continue;
+			}
+
             for (Engine::FTickFunction* Function : Level->mTickTaskLevel.mRegisteredTicks) {
                 if (Function->IsTickEvenWhenPaused() && CanExecuteTick(*Function)) {
                     QueueTick(*Function, mPauseTicks, Engine::ETickingGroup::Count);
@@ -103,10 +119,13 @@ namespace Engine {
      * @brief 레벨과의 알림 연결을 끊고 Tick 함수의 프레임 배치 상태를 정리합니다.
      */
     void FTickTaskManager::EndFrame() {
-        if (mTaskLevel != nullptr) {
-            mTaskLevel->mActiveManager = nullptr;
-            mTaskLevel = nullptr;
-        }
+		for (Engine::FTickTaskLevel* TaskLevel : mTaskLevels) {
+			if (TaskLevel != nullptr) {
+				TaskLevel->mActiveManager = nullptr;
+			}
+		}
+
+		mTaskLevels.clear();
 
         for (auto& Group : mGroups) {
             ClearQueue(Group);
@@ -139,7 +158,7 @@ namespace Engine {
         Candidates.reserve(RegisteredTicks.size());
 
         for (const auto& Entry : RegisteredTicks) {
-            if (!Entry.mLifetime.expired() && Entry.mFunction->mTaskLevel == mTaskLevel) {
+            if (!Entry.mLifetime.expired() && IsActiveTaskLevel(Entry.mFunction->mTaskLevel)) {
                 Candidates.push_back(Entry.mFunction);
             }
         }
@@ -201,7 +220,7 @@ namespace Engine {
 
                 const auto& Entry{Prerequisites[Tick.mNextPrerequisite]};
 
-                if (!Entry.mLifetime.expired() && Entry.mFunction->mTaskLevel == mTaskLevel) {
+                if (!Entry.mLifetime.expired() && IsActiveTaskLevel(Entry.mFunction->mTaskLevel)) {
                     if (Entry.mFunction->mQueuedSlot != nullptr) {
                         Tick.mGroup = std::max(Tick.mGroup, Entry.mFunction->mQueuedGroup);
                     } else if (const auto Position{Indices.find(Entry.mFunction)}; Position != Indices.end()) {
@@ -267,5 +286,9 @@ namespace Engine {
     bool FTickTaskManager::CanExecuteTick(const Engine::FTickFunction& Function) const {
         return Function.CanEverTick() && Function.IsTickEnabled() && Function.CanExecuteTick(*mWorld, mEditorTick);
     }
+
+	bool FTickTaskManager::IsActiveTaskLevel(const Engine::FTickTaskLevel* TaskLevel) const {
+		return TaskLevel != nullptr && std::find(mTaskLevels.begin(), mTaskLevels.end(), TaskLevel) != mTaskLevels.end();
+	}
 
 }

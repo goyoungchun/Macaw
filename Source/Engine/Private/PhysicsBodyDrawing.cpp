@@ -9,6 +9,7 @@
 #include "Engine/Component/USkeletalMeshComponent.h"
 #include "Engine/FPrimitiveDrawInterface.h"
 #include "Engine/Landscape/ULandscapeComponent.h"
+#include "Engine/Landscape/ULandscapeHeightfieldCollisionComponent.h"
 #include "Engine/ULevel.h"
 #include "Engine/UWorld.h"
 #include "PhysicsRuntime/FPhysicsScene.h"
@@ -116,14 +117,15 @@ namespace Engine::PhysicsBodyDrawing {
             }
         }
 
-        void DrawLandscapeHeightFieldPreview(Engine::FPrimitiveDrawInterface& Draw, const Engine::ULandscapeComponent& Component, float Thickness) {
-            const auto& Region{Component.GetHeightmapRegion()};
-            const auto* Texture{Region.mTexture.Get()};
-            const Uint32 Side{Region.mSamplesPerSide};
-            if (Texture == nullptr || Side < 2) {
+        void DrawLandscapeHeightFieldPreview(Engine::FPrimitiveDrawInterface& Draw, const Engine::ULandscapeHeightfieldCollisionComponent& Component, float Thickness) {
+            const auto* Tile{Component.GetRenderComponent()};
+            const auto* Region{Tile != nullptr ? &Tile->GetHeightmapRegion() : nullptr};
+            const auto* Texture{Region != nullptr ? Region->mTexture.Get() : nullptr};
+            if (Texture == nullptr || Region->mSamplesPerSide < 2) {
                 return;
             }
 
+            const Uint32 Side{Region->mSamplesPerSide};
             constexpr float QuadSize{Engine::LandscapeQuadSize.GetBase()};
             const FMatrix World{Component.GetWorldMatrix()};
             const bool SetTessFlag{Component.UsesCollisionTessFlag()};
@@ -131,13 +133,13 @@ namespace Engine::PhysicsBodyDrawing {
             const Uint8 TopFace{SetTessFlag ? PhysicsRuntime::HeightFieldTriangle0Hole : PhysicsRuntime::HeightFieldTriangle1Hole};
             const Uint32 Quads{Side - 1};
             const auto HasFace{[&](Uint32 X, Uint32 Y, Uint8 HoleBit) {
-                return X < Quads && Y < Quads && (Component.GetQuadHoleMask(X, Y) & HoleBit) == 0;
+                return X < Quads && Y < Quads && (Tile->GetQuadHoleMask(X, Y) & HoleBit) == 0;
             }};
             Core::TArray<FVector> PreviousRow(Side);
             Core::TArray<FVector> CurrentRow(Side);
             for (Uint32 Y{}; Y < Side; ++Y) {
                 for (Uint32 X{}; X < Side; ++X) {
-                    const FVector Position{World.TransformPosition({QuadSize * X, QuadSize * Y, Region.ReadHeight(*Texture, X, Y)})};
+                    const FVector Position{World.TransformPosition({QuadSize * X, QuadSize * Y, Region->ReadHeight(*Texture, X, Y)})};
                     CurrentRow[X] = Position;
 
                     // 둘 중 한쪽에 면이 있으면 공유 모서리를 한 번 그립니다.
@@ -148,7 +150,7 @@ namespace Engine::PhysicsBodyDrawing {
                         (X != 0 && HasFace(X - 1, Y - 1, PhysicsRuntime::HeightFieldTriangle1Hole)))) {
                         Draw.DrawLine(PreviousRow[X], Position, StaticColor, false, Thickness);
                     }
-                    if (X != 0 && Y != 0 && Component.GetQuadHoleMask(X - 1, Y - 1) != PhysicsRuntime::HeightFieldQuadHole) {
+                    if (X != 0 && Y != 0 && Tile->GetQuadHoleMask(X - 1, Y - 1) != PhysicsRuntime::HeightFieldQuadHole) {
                         const FVector& First{SetTessFlag ? PreviousRow[X - 1] : PreviousRow[X]};
                         const FVector& Second{SetTessFlag ? Position : CurrentRow[X - 1]};
                         Draw.DrawLine(First, Second, StaticColor, false, Thickness);
@@ -247,7 +249,7 @@ namespace Engine::PhysicsBodyDrawing {
                 return;
             }
 
-            if (const auto* Landscape{CoreUObject::Cast<Engine::ULandscapeComponent>(&Component)}) {
+            if (const auto* Landscape{CoreUObject::Cast<Engine::ULandscapeHeightfieldCollisionComponent>(&Component)}) {
                 DrawLandscapeHeightFieldPreview(Draw, *Landscape, Thickness);
                 return;
             }
@@ -321,24 +323,24 @@ namespace Engine::PhysicsBodyDrawing {
             return;
         }
 
-        const Engine::ULevel* Level{World.GetPersistentLevel()};
+		for (const Engine::ULevel* Level : World.GetActiveLevels()) {
+			if (Level == nullptr) {
+				continue;
+			}
 
-        if (Level == nullptr) {
-            return;
-        }
+			for (const auto& Actor : Level->GetActors()) {
+				if (Actor->IsPendingDestroy()) {
+					continue;
+				}
 
-        for (const auto& Actor : Level->GetActors()) {
-            if (Actor->IsPendingDestroy()) {
-                continue;
-            }
+				for (const auto& Component : Actor->GetComponents()) {
+					const Engine::UPrimitiveComponent* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
 
-            for (const auto& Component : Actor->GetComponents()) {
-                const auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
-
-                if (Primitive != nullptr && Primitive->IsRegistered() && Primitive->ShouldCreatePhysicsState()) {
-                    DrawComponentBodies(Draw, *Primitive, Thickness);
-                }
-            }
-        }
+					if (Primitive != nullptr && Primitive->IsRegistered() && Primitive->ShouldCreatePhysicsState()) {
+						DrawComponentBodies(Draw, *Primitive, Thickness);
+					}
+				}
+			}
+		}
     }
 }

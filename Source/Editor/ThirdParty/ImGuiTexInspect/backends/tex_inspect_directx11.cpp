@@ -21,7 +21,8 @@ struct PIXEL_CONSTANT_BUFFER
     float BackgroundColor[3];
     UINT  forceNearestSampling;
     float TextureSize[2];
-    float padding[2];
+    UINT mSrgbTexture{};
+    float Padding{};
 };
 
 struct ImGuiTexInspect_ImplDX11_Data
@@ -62,6 +63,7 @@ bool ImplDX11_Init(ID3D11Device *device, ID3D11DeviceContext *device_context)
                 float3   BackgroundColor;\n\
                 bool     ForceNearestSampling;\n\
                 float2   TextureSize;\n\
+                bool     SrgbTexture;\n\
             };\n\
             struct PS_INPUT\n\
             {\n\
@@ -82,7 +84,12 @@ bool ImplDX11_Init(ID3D11Device *device, ID3D11DeviceContext *device_context)
                     uv = input.uv;\n\
                 float2 texelEdge = step(texel - floor(texel), GridWidth);\n\
                 float isGrid = max(texelEdge.x, texelEdge.y);\n\
-                float4 ct = mul(ColorTransform, texture0.Sample(sampler0, uv)) + ColorOffset;\n\
+                float4 Sample = texture0.Sample(sampler0, uv);\n\
+                if (SrgbTexture) {\n\
+                    const float3 Linear = saturate(Sample.rgb);\n\
+                    Sample.rgb = lerp(12.92 * Linear, 1.055 * pow(Linear, 1.0 / 2.4) - 0.055, step(0.0031308, Linear));\n\
+                }\n\
+                float4 ct = mul(ColorTransform, Sample) + ColorOffset;\n\
                 ct.rgb = ct.rgb * lerp(1.0, ct.a, PremultiplyAlpha);\n\
                 ct.rgb += BackgroundColor * (1.0 - ct.a);\n\
                 ct.a = lerp(ct.a, 1.0, DisableFinalAlpha);\n\
@@ -275,6 +282,7 @@ void BackEnd_SetShader(const ImDrawList *, const ImDrawCmd *, const Inspector *i
         constant_buffer->PremultiplyAlpha     = shaderOptions->PremultiplyAlpha;
         constant_buffer->DisableFinalAlpha    = shaderOptions->DisableFinalAlpha;
         constant_buffer->forceNearestSampling = shaderOptions->ForceNearestSampling;
+        constant_buffer->mSrgbTexture = shaderOptions->mSrgbTexture;
 
         GImplData.pd3dDeviceContext->Unmap(GImplData.pPixelConstantBuffer, 0);
     }

@@ -10,6 +10,7 @@
 #include "FTextureEditorToolkit.h"
 #include "FPhysicsAssetEditorToolkit.h"
 #include "FParticleEditorToolkit.h"
+#include "FWidgetEditorToolkit.h"
 #include "FPhysicsAssetEditing.h"
 #include "PhysicsRuntime/UPhysicsAsset.h"
 #include "Asset/FAssetFile.h"
@@ -27,6 +28,7 @@
 #include "Engine/Component/USkeletalMeshComponent.h"
 #include "Engine/UWorld.h"
 #include "Engine/Particles/ParticleAssets.h"
+#include "Engine/UI/WidgetAssets.h"
 #include "CoreUObject/Reflection/Cast.h"
 #include "Asset/UMaterial.h"
 #include "Asset/UTexture2D.h"
@@ -669,6 +671,14 @@ void FAssetEditorManager::OpenContentAsset(const std::filesystem::path& Path, As
                 Toolkit = std::move(ParticleEditor);
             }
         }
+	} else if (Type == Asset::EAssetType::Widget) {
+		if (Engine::UWidgetAsset* WidgetAsset{Engine::LoadWidgetAsset(*Assets, Path, Error)}) {
+			std::unique_ptr<FWidgetEditorToolkit> WidgetEditor{std::make_unique<FWidgetEditorToolkit>(*mContext, Path, mCatalog, mMessages)};
+
+			if (WidgetEditor->Open(*WidgetAsset, Error)) {
+				Toolkit = std::move(WidgetEditor);
+			}
+		}
     } else if (Type == Asset::EAssetType::PhysicsAsset) {
         // 경로가 실제 물리 에셋 파일이면 그 파일을 편집하고, 스켈레탈 메시면 메시가 쓰는 물리 에셋을 편집합니다.
         Asset::EAssetType FileType{};

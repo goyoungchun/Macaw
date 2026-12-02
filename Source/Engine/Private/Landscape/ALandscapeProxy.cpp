@@ -6,6 +6,7 @@
 #include "CoreUObject/Reflection/NewObject.h"
 #include "Engine/Component/USceneComponent.h"
 #include "Engine/Landscape/ALandscape.h"
+#include "Engine/Landscape/ULandscapeHeightfieldCollisionComponent.h"
 #include "Engine/UWorld.h"
 
 #include <algorithm>
@@ -125,16 +126,58 @@ namespace Engine {
         return AddComponent(std::move(Root));
     }
 
-    Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeComponent>> ALandscapeProxy::GetLandscapeComponents() const {
-        Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeComponent>> LandscapeComponents{};
+    bool ALandscapeProxy::RemoveComponent(Engine::UActorComponent* Component) {
+        if (const auto* Collision{CoreUObject::Cast<Engine::ULandscapeHeightfieldCollisionComponent>(Component)}; Collision != nullptr && Collision->GetOwner() == this && Collision->GetRenderComponent() != nullptr) {
+            return false;
+        }
 
-        for (const auto& Component : GetComponents()) {
-            if (auto* LandscapeComponent{ CoreUObject::Cast<Engine::ULandscapeComponent>(Component.get()) }; LandscapeComponent != nullptr) {
-                LandscapeComponents.push_back(CoreUObject::MakeObjectRef(LandscapeComponent));
+        if (const auto* Tile{CoreUObject::Cast<Engine::ULandscapeComponent>(Component)}; Tile != nullptr && Tile->GetOwner() == this) {
+            if (auto* Collision{Tile->GetCollisionComponent()}; Collision != nullptr && !APartitionActor::RemoveComponent(Collision)) {
+                return false;
             }
         }
 
-        return LandscapeComponents;
+        return APartitionActor::RemoveComponent(Component);
+    }
+
+    Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeComponent>> ALandscapeProxy::GetLandscapeComponents() const {
+        return mLandscapeComponents;
+    }
+
+    Core::TArray<CoreUObject::TObjectRef<Engine::ULandscapeHeightfieldCollisionComponent>> ALandscapeProxy::GetCollisionComponents() const {
+        return mCollisionComponents;
+    }
+
+    bool ALandscapeProxy::CreateCollisionComponent(Engine::ULandscapeComponent& Tile) {
+        auto Collision{CoreUObject::NewObject<Engine::ULandscapeHeightfieldCollisionComponent>()};
+        if (Collision == nullptr || !Collision->SetName(Tile.GetName() + "_Collision")) {
+            return false;
+        }
+
+        Collision->mRenderComponent = CoreUObject::MakeObjectRef(&Tile);
+        if (!AddComponent(std::move(Collision))) {
+            return false;
+        }
+
+        const auto* Registered{Tile.GetCollisionComponent()};
+
+        return Registered != nullptr && Registered->GetBodySetup() != nullptr;
+    }
+
+    void ALandscapeProxy::RegisterLandscapeComponent(Engine::ULandscapeComponent& Tile) {
+        mLandscapeComponents.push_back(CoreUObject::MakeObjectRef(&Tile));
+    }
+
+    void ALandscapeProxy::UnregisterLandscapeComponent(Engine::ULandscapeComponent& Tile) {
+        std::erase(mLandscapeComponents, CoreUObject::MakeObjectRef(&Tile));
+    }
+
+    void ALandscapeProxy::RegisterCollisionComponent(Engine::ULandscapeHeightfieldCollisionComponent& Collision) {
+        mCollisionComponents.push_back(CoreUObject::MakeObjectRef(&Collision));
+    }
+
+    void ALandscapeProxy::UnregisterCollisionComponent(Engine::ULandscapeHeightfieldCollisionComponent& Collision) {
+        std::erase(mCollisionComponents, CoreUObject::MakeObjectRef(&Collision));
     }
 
     Engine::FLandscapeHeightmapRegion ALandscapeProxy::AcquireHeightmapRegion(Uint32 TileX, Uint32 TileY, Uint32 Quads) {
@@ -192,8 +235,8 @@ namespace Engine {
 
     void ALandscapeProxy::ReleaseUnusedHeightmap(CoreUObject::TObjectRef<Asset::UTexture2D> Texture) {
         const auto* Object{Texture.Get()};
-        if (Object == nullptr || std::ranges::any_of(GetComponents(), [Texture](const auto& Component) {
-            const auto* Tile{CoreUObject::Cast<Engine::ULandscapeComponent>(Component.get())};
+        if (Object == nullptr || std::ranges::any_of(mLandscapeComponents, [Texture](const auto& Component) {
+            const auto* Tile{Component.Get()};
 
             return Tile != nullptr && Tile->GetHeightmapRegion().mTexture == Texture;
         })) {

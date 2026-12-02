@@ -1,0 +1,221 @@
+#include "Engine/APlayerController.h"
+#include "Core/Input.h"
+#include "Core/Math/FVector2.h"
+#include "CoreUObject/Reflection/Cast.h"
+#include "Engine/ACharacter.h"
+#include "Engine/AHUD.h"
+#include "Engine/APawn.h"
+#include "Engine/APlayerCameraManager.h"
+#include "Engine/Component/UCameraComponent.h"
+#include "Engine/UWorld.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace Engine {
+
+	APlayerController::APlayerController() = default;
+
+	APlayerController::~APlayerController() = default;
+
+	void APlayerController::BeginPlay() {
+		Engine::AActor::BeginPlay();
+
+		if (Engine::UWorld* World{GetWorld()}) {
+			if (mPlayerCameraManager.Get() == nullptr) {
+				mPlayerCameraManager = World->GetPlayerCameraManager();
+			}
+		}
+	}
+
+	void APlayerController::Input(const Core::FInput& Input, float DeltaTime) {
+		Engine::AActor::Input(Input, DeltaTime);
+
+		if (mInputMode == Engine::EPlayerInputMode::UIOnly) {
+			return;
+		}
+
+		if (mUseMouseLook && !mShowMouseCursor) {
+			const FVector2 MouseDelta{Input.GetMouseDelta(Core::EInputRoute::Game)};
+
+			if (std::fabs(MouseDelta.x) > 0.0001f) {
+				AddYawInput(MouseDelta.x * mMouseLookSensitivity);
+			}
+
+			if (std::fabs(MouseDelta.y) > 0.0001f) {
+				AddPitchInput(-MouseDelta.y * mMouseLookSensitivity);
+			}
+		}
+
+		if (Engine::APawn* Pawn{GetPawn()}) {
+			if (Pawn->HasBegunPlay() && !Pawn->IsPendingDestroy()) {
+				Pawn->Input(Input, DeltaTime);
+			}
+		}
+	}
+
+	void APlayerController::EndPlay() {
+		UnPossess();
+		mPlayerCameraManager = {};
+		mHUD = {};
+		Engine::AActor::EndPlay();
+	}
+
+	bool APlayerController::Possess(Engine::APawn* InPawn) {
+		if (InPawn == nullptr || InPawn->IsPendingDestroy()) {
+			return false;
+		}
+
+		Engine::UWorld* World{GetWorld()};
+
+		if (World != nullptr && InPawn->GetWorld() != World) {
+			return false;
+		}
+
+		mPawn = InPawn;
+		mControlRotation = FRotator{InPawn->GetActorTransform().mRotation};
+
+		if (World != nullptr) {
+			World->SetInputTarget(InPawn);
+		}
+
+		// 빙의한 폰에 카메라 컴포넌트가 있으면 뷰 타깃으로 자동 연결
+		for (const auto& Component : InPawn->GetComponents()) {
+			if (Engine::UCameraComponent* Camera{CoreUObject::Cast<Engine::UCameraComponent>(Component.get())}) {
+				if (World != nullptr) {
+					World->SetActiveCamera(Camera);
+				}
+
+				SetViewTarget(InPawn);
+				break;
+			}
+		}
+
+		return true;
+	}
+
+	void APlayerController::UnPossess() {
+		mPawn = {};
+	}
+
+	Engine::APawn* APlayerController::GetPawn() const {
+		Engine::APawn* Pawn{CoreUObject::Cast<Engine::APawn>(mPawn.Get())};
+
+		return Pawn != nullptr && !Pawn->IsPendingDestroy() ? Pawn : nullptr;
+	}
+
+	Engine::ACharacter* APlayerController::GetCharacter() const {
+		return CoreUObject::Cast<Engine::ACharacter>(GetPawn());
+	}
+
+	const FRotator& APlayerController::GetControlRotation() const {
+		return mControlRotation;
+	}
+
+	bool APlayerController::SetControlRotation(const FRotator& Rotation) {
+		if (!std::isfinite(Rotation.pitch) || !std::isfinite(Rotation.yaw) || !std::isfinite(Rotation.roll)) {
+			return false;
+		}
+
+		mControlRotation = Rotation;
+
+		return true;
+	}
+
+	void APlayerController::AddYawInput(float ValueDegrees) {
+		if (!std::isfinite(ValueDegrees)) {
+			return;
+		}
+
+		mControlRotation.yaw += ValueDegrees;
+	}
+
+	void APlayerController::AddPitchInput(float ValueDegrees) {
+		if (!std::isfinite(ValueDegrees)) {
+			return;
+		}
+
+		mControlRotation.pitch = std::clamp(mControlRotation.pitch + ValueDegrees, -89.0f, 89.0f);
+	}
+
+	Engine::EPlayerInputMode APlayerController::GetInputMode() const {
+		return mInputMode;
+	}
+
+	bool APlayerController::SetInputMode(Engine::EPlayerInputMode Mode) {
+		mInputMode = Mode;
+
+		return true;
+	}
+
+	bool APlayerController::ShouldShowMouseCursor() const {
+		return mShowMouseCursor;
+	}
+
+	bool APlayerController::SetShowMouseCursor(bool ShowCursor) {
+		mShowMouseCursor = ShowCursor;
+
+		return true;
+	}
+
+	bool APlayerController::ShouldUseMouseLook() const {
+		return mUseMouseLook;
+	}
+
+	bool APlayerController::SetUseMouseLook(bool UseMouseLook) {
+		mUseMouseLook = UseMouseLook;
+
+		return true;
+	}
+
+	float APlayerController::GetMouseLookSensitivity() const {
+		return mMouseLookSensitivity;
+	}
+
+	bool APlayerController::SetMouseLookSensitivity(float Sensitivity) {
+		if (!std::isfinite(Sensitivity) || Sensitivity < 0.0f) {
+			return false;
+		}
+
+		mMouseLookSensitivity = Sensitivity;
+
+		return true;
+	}
+
+	Engine::APlayerCameraManager* APlayerController::GetPlayerCameraManager() const {
+		Engine::APlayerCameraManager* Manager{CoreUObject::Cast<Engine::APlayerCameraManager>(mPlayerCameraManager.Get())};
+
+		if (Manager != nullptr && !Manager->IsPendingDestroy()) {
+			return Manager;
+		}
+
+		Engine::UWorld* World{GetWorld()};
+
+		return World != nullptr ? World->GetPlayerCameraManager() : nullptr;
+	}
+
+	void APlayerController::SetPlayerCameraManager(Engine::APlayerCameraManager* CameraManager) {
+		mPlayerCameraManager = CameraManager;
+	}
+
+	Engine::AHUD* APlayerController::GetHUD() const {
+		Engine::AHUD* Hud{CoreUObject::Cast<Engine::AHUD>(mHUD.Get())};
+
+		return Hud != nullptr && !Hud->IsPendingDestroy() ? Hud : nullptr;
+	}
+
+	void APlayerController::SetHUD(Engine::AHUD* Hud) {
+		mHUD = Hud;
+
+		if (Hud != nullptr) {
+			Hud->SetOwningPlayerController(this);
+		}
+	}
+
+	bool APlayerController::SetViewTarget(Engine::AActor* NewViewTarget) {
+		Engine::APlayerCameraManager* Manager{GetPlayerCameraManager()};
+
+		return Manager != nullptr && Manager->SetViewTarget(NewViewTarget);
+	}
+
+}

@@ -22,6 +22,7 @@ namespace Engine {
     class FSceneInterface;
     class FRenderTarget;
     struct FSceneViewFamily;
+	struct FWidgetDrawList;
 
     enum class EPrimitiveType : Uint8;
 }
@@ -123,6 +124,12 @@ namespace RenderCore {
          * @param[in] Family 장면, 출력 타깃과 카메라를 묶은 렌더 요청입니다.
          */
         virtual void BeginRenderingViewFamily(const Engine::FSceneViewFamily& Family) = 0;
+
+		// 씬 없이 뷰포트 렌더 타깃을 기본 배경색으로 초기화
+		virtual void ClearViewportRenderTarget(Engine::FRenderTarget* Target) = 0;
+
+		// 씬이나 카메라 없이 지정한 렌더 타깃에 뷰포트 UI를 출력
+		virtual void RenderViewportUI(Engine::FRenderTarget* Target, const Engine::FWidgetDrawList& DrawList, const FVector2& ViewportSize) = 0;
 
         /**
          * @brief UI 렌더링에 사용할 백 버퍼와 뷰포트를 설정합니다.

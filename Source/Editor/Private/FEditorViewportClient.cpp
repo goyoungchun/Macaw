@@ -23,10 +23,12 @@
 #include "Engine/Component/UShapeComponent.h"
 #include "Engine/Component/USkeletalMeshComponent.h"
 #include "Engine/ULevel.h"
+#include "Engine/UWorldSettings.h"
 #include "Engine/AActor.h"
 #include "Engine/ADecalActor.h"
 #include "Engine/Landscape/ALandscape.h"
 #include "Engine/Landscape/ULandscapeComponent.h"
+#include "Engine/Navigation/UNavigationSystem.h"
 #include "Engine/ALevelSequenceActor.h"
 #include "Engine/AParticleSystemActor.h"
 #include "Engine/APawn.h"
@@ -540,6 +542,12 @@ namespace Editor {
 
         mDrawInterface.Clear();
 
+        if (mShowFlags.mMovementPaths) {
+            if (const auto* NavigationSystem{World->GetSubsystem<Engine::UNavigationSystem>()}; NavigationSystem != nullptr) {
+                NavigationSystem->DrawMovementPaths(mDrawInterface, mLineThickness);
+            }
+        }
+
         if (mViewMode == Engine::EViewMode::PhysicsBodies) {
             Engine::PhysicsBodyDrawing::DrawWorldBodies(mDrawInterface, *World, mLineThickness);
             const Engine::FSceneViewFamily Family{World->GetScene(), Viewport->GetRenderTarget(), View, &mDrawInterface, mViewMode};
@@ -695,9 +703,20 @@ namespace Editor {
             }
         }
 
+        if (mShowFlags.mNavigation) {
+            if (const auto* NavigationSystem{World->GetSubsystem<Engine::UNavigationSystem>()}; NavigationSystem != nullptr) {
+                NavigationSystem->DrawNavigation(mDrawInterface);
+            }
+        }
+
         mGizmo.Draw(View, mDrawInterface);
 
-        const Engine::FSceneViewFamily Family{World->GetScene(), Viewport->GetRenderTarget(), View, &mDrawInterface, mViewMode, mShowFlags, mShowFlags.mGrid ? mGridSpacing : 0.0f};
+        Engine::FSceneViewFamily Family{World->GetScene(), Viewport->GetRenderTarget(), View, &mDrawInterface, mViewMode, mShowFlags, mShowFlags.mGrid ? mGridSpacing : 0.0f};
+
+		if (const Engine::UWorldSettings* WorldSettings{World->GetWorldSettings()}) {
+			Family.mWorldPartitionGridOrigin = WorldSettings->GetWorldPartitionGridOrigin();
+			Family.mWorldPartitionCellSize = WorldSettings->GetWorldPartitionCellSize();
+		}
 
         mContext->GetRenderer()->BeginRenderingViewFamily(Family);
     }

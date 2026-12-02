@@ -50,7 +50,8 @@ namespace Editor {
          * @brief 플레이어 입력 없이 시뮬레이션 모드로 에디터 세션을 시작합니다.
          * @return 시뮬레이션 세션이 시작되었으면 true입니다.
          */
-        bool RequestSimulate();
+		// 시뮬레이션 모드로 세션을 시작하며 추후 빙의 전환용 입력 객체를 함께 전달 가능
+		bool RequestSimulate(Core::FInput* Input = nullptr);
         /**
          * @brief 실행 중인 플레이 또는 시뮬레이션 세션에 종료를 요청합니다.
          * @return 세션 종료 요청이 성공했으면 true입니다.

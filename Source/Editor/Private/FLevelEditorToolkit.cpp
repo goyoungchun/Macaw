@@ -47,6 +47,8 @@ FLevelEditorToolkit::FLevelEditorToolkit(FEditorContext* Context, FEditorViewpor
 	  mPlaceActorsWidget{Context},
 	  mOutlinerWidget{Context},
 	  mDetailsWidget{Context},
+	  mWorldSettingsWidget{Context},
+	  mWorldPartitionWidget{Context, PlaySession},
 	  mConsoleWidget{Context},
 	  mSequencerWidget{Context},
 	  mAnimGraphWidget{Context} {
@@ -128,6 +130,8 @@ void FLevelEditorToolkit::RegisterTabs() {
     mModes.RegisterTabs(*mAssetCatalog, *mThumbnails);
     mTabs.RegisterWidget("Outliner", "Outliner", mOutlinerWidget, EEditorDockRegion::Outliner, EEditorTabRole::Panel, false, "Outliner###World Outliner");
     mTabs.RegisterWidget("Details", "Details", mDetailsWidget, EEditorDockRegion::Details, EEditorTabRole::Panel, false);
+	mTabs.RegisterWidget("WorldSettings", "World Settings", mWorldSettingsWidget, EEditorDockRegion::Details, EEditorTabRole::Panel, false);
+	mTabs.RegisterWidget("WorldPartition", "World Partition", mWorldPartitionWidget, EEditorDockRegion::Details, EEditorTabRole::Panel, true);
     mTabs.RegisterWidget("Console", "Output Log", mConsoleWidget, EEditorDockRegion::Bottom, EEditorTabRole::Drawer, true, "Output Log###Console");
     mTabs.RegisterWidget("Sequencer", "Sequencer", mSequencerWidget);
     mTabs.RegisterWidget("AnimGraph", "Anim Graph", mAnimGraphWidget);
@@ -139,11 +143,14 @@ void FLevelEditorToolkit::RegisterTabs() {
     mTabs.FindTab("PlaceActors")->SetIcon(EEditorIcon::Add);
     mTabs.FindTab("Outliner")->SetIcon(EEditorIcon::Outliner);
     mTabs.FindTab("Details")->SetIcon(EEditorIcon::Details);
+	mTabs.FindTab("WorldSettings")->SetIcon(EEditorIcon::World);
+	mTabs.FindTab("WorldPartition")->SetIcon(EEditorIcon::World);
     mTabs.FindTab("Console")->SetIcon(EEditorIcon::Log);
     mTabs.FindTab("Sequencer")->SetIcon(EEditorIcon::Sequence);
     mTabs.FindTab("AnimGraph")->SetIcon(EEditorIcon::Component);
     mTabs.FindTab("Content")->SetIcon(EEditorIcon::Folder);
     mTabs.SetDefaultVisible("PlaceActors", false);
+	mTabs.SetDefaultVisible("WorldPartition", false);
     mTabs.SetDefaultVisible("Sequencer", false);
     mTabs.SetDefaultVisible("AnimGraph", false);
 }
@@ -197,6 +204,7 @@ void FLevelEditorToolkit::ConnectServices() {
         mBrowser->OnImported(Path, Count, Error);
     });
     mDetailsWidget.SetAssetServices(mAssetCatalog.get(), mThumbnails.get());
+	mWorldSettingsWidget.SetAssetServices(mAssetCatalog.get(), mThumbnails.get());
     mDetailsWidget.SetAssetNavigation([this]() {
         return mBrowser->GetSelectedPath();
     },
@@ -297,6 +305,7 @@ void FLevelEditorToolkit::Shutdown() {
     EditorStyle::SetAssetBrowseHandler({});
     mDetailsWidget.SetAnimGraphOpener({});
     mDetailsWidget.SetAssetServices(nullptr, nullptr);
+	mWorldSettingsWidget.SetAssetServices(nullptr, nullptr);
     mDetailsWidget.SetAssetNavigation({}, {});
     if (mPlatform != nullptr && mPlatform->GetWindowHandle() != nullptr) {
         DragAcceptFiles(mPlatform->GetWindowHandle(), FALSE);

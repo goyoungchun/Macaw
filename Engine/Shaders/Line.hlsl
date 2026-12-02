@@ -101,6 +101,16 @@ FOutput VertexMain(FInput Input, uint Vertex : SV_VertexID) {
     return Output;
 }
 
+struct FTriangleInput {
+    float3 mPosition : POSITION;
+    float4 mColor : COLOR;
+};
+
+FOutput TriangleVertexMain(FTriangleInput Input) {
+    FOutput Output = {mul(float4(Input.mPosition, 1.0f), ViewProjection), Input.mColor, 0.0f, 0.5f};
+    return Output;
+}
+
 /**
  * @brief 선 가장자리의 피복률을 계산하고 RGBA 색상을 출력합니다.
  * @param[in] Input 현재 단계에 전달된 정점 또는 픽셀 입력입니다.
