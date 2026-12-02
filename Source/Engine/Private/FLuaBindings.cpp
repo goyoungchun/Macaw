@@ -444,6 +444,15 @@ void FLuaRuntime::RegisterBindings(sol::state_view Lua) {
         Primitive->SetHiddenInGame(Hidden);
         return true;
     };
+    Component["SetComponentRotation"] = [](const FLuaComponentRef& Ref, const FQuat& Rotation) {
+        auto* Scene{CoreUObject::Cast<Engine::USceneComponent>(&Ref.Resolve())};
+        if (Scene == nullptr) {
+            return false;
+        }
+        FTransform Transform{Scene->GetTransform()};
+        Transform.mRotation = Rotation;
+        return Scene->SetTransform(Transform);
+    };
     // 이 컴포넌트의 스케일만 바꿉니다. Actor:SetActorTransform과 달리 다른 컴포넌트에 비율을 전파하지 않으며,
     // 물리 바디가 있으면 새 크기로 다시 만듭니다(차량이면 바디 재생성 이벤트로 다시 등록됩니다).
     Component["SetComponentScale"] = [](const FLuaComponentRef& Ref, const FVector& Scale) {
