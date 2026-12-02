@@ -31,8 +31,9 @@ namespace Renderer {
          * @param[in] TwoSided 양면 렌더링을 사용할지 지정합니다.
          * @param[in] VertexFactory 메시의 정점 입력과 리소스 바인딩을 담당합니다.
          * @param WritesGBuffer 표면 속성을 GBuffer에 기록하는 파이프라인인지 여부입니다.
+         * @param[in] FillMode 삼각형의 면 또는 경계를 래스터화할지 지정합니다.
          */
-        FMaterialPipeline(Renderer::EMeshPass Pass, std::shared_ptr<Renderer::FShaderInstance> VertexShader, std::shared_ptr<Renderer::FShaderInstance> PixelShader, bool TwoSided, const Renderer::FVertexFactory& VertexFactory, bool WritesGBuffer = false);
+        FMaterialPipeline(Renderer::EMeshPass Pass, std::shared_ptr<Renderer::FShaderInstance> VertexShader, std::shared_ptr<Renderer::FShaderInstance> PixelShader, bool TwoSided, const Renderer::FVertexFactory& VertexFactory, bool WritesGBuffer = false, D3D11_FILL_MODE FillMode = D3D11_FILL_SOLID);
 
         /**
          * @brief 기본 소멸자이며, GPU 자원은 ComPtr 멤버가 해제합니다.
@@ -109,6 +110,8 @@ namespace Renderer {
          * @brief 파이프라인이 GBuffer 출력을 기록하는지 여부입니다.
          */
         bool mWritesGBuffer{};
+
+        D3D11_FILL_MODE mFillMode{D3D11_FILL_SOLID};
 
         /**
          * @brief 메시용 정점 셰이더입니다.

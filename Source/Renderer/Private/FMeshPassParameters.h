@@ -8,6 +8,7 @@
 
 #include "Core/ReflectionMacros.h"
 #include "Core/Math/FMatrix.h"
+#include "Core/Types.h"
 #include "FPassTarget.h"
 
 #include <span>
@@ -15,6 +16,7 @@
 namespace Renderer {
 
     struct FLandscapeViewLods;
+    struct FMeshDrawCommand;
 
     /**
      * @brief 메시 패스를 한 번 그릴 때마다 달라지는 출력 타깃과 뷰 투영 묶음입니다.
@@ -44,6 +46,9 @@ namespace Renderer {
 
         // BeginRenderingViewFamily()가 소유하는 테이블을 패스들이 공유합니다.
         const FLandscapeViewLods* mLandscapeLods{};
+
+        // 디버그 표시가 켜진 뷰의 불투명 지형 드로를 수집합니다.
+        Core::TArray<FMeshDrawCommand>* mLandscapeDebugCommands{};
     };
 
 }

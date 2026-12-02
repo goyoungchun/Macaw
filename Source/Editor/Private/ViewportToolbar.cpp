@@ -302,6 +302,12 @@ namespace Editor {
             Changed = ImGui::Checkbox("Grid", &Flags.mGrid) || Changed;
             Changed = ImGui::Checkbox("World Axes", &Flags.mAxes) || Changed;
 
+            if (ImGui::BeginMenu("Landscape")) {
+                Changed = ImGui::MenuItem("LOD Colors", nullptr, &Flags.mLandscapeLodColors) || Changed;
+                Changed = ImGui::MenuItem("Wireframe on Top", nullptr, &Flags.mLandscapeWireframeOnTop) || Changed;
+                ImGui::EndMenu();
+            }
+
             ImGui::Separator();
 
             float Thickness{Client->GetLineThickness()};

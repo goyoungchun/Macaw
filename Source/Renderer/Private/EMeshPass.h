@@ -29,7 +29,12 @@ namespace Renderer {
         /**
          * @brief 반투명 메시·스프라이트·텍스트를 그리는 패스입니다.
          */
-        TranslucencyMeshPass
+        TranslucencyMeshPass,
+
+        /**
+         * @brief 불투명 지형 표면에 LOD 색이나 와이어프레임을 덧그립니다.
+         */
+        LandscapeDebug
     };
 
 }

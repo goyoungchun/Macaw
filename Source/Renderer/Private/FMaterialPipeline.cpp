@@ -17,11 +17,12 @@ namespace Renderer {
     /**
      * @brief 전달된 설정과 기본값으로 FMaterialPipeline 객체를 생성합니다.
      */
-    Renderer::FMaterialPipeline::FMaterialPipeline(Renderer::EMeshPass Pass, std::shared_ptr<Renderer::FShaderInstance> VertexShader, std::shared_ptr<Renderer::FShaderInstance> PixelShader, bool TwoSided, const Renderer::FVertexFactory& VertexFactory, bool WritesGBuffer)
+    Renderer::FMaterialPipeline::FMaterialPipeline(Renderer::EMeshPass Pass, std::shared_ptr<Renderer::FShaderInstance> VertexShader, std::shared_ptr<Renderer::FShaderInstance> PixelShader, bool TwoSided, const Renderer::FVertexFactory& VertexFactory, bool WritesGBuffer, D3D11_FILL_MODE FillMode)
 		: mPass{Pass},
 		  mVertexFactory{VertexFactory},
 		  mTwoSided{TwoSided},
 		  mWritesGBuffer{WritesGBuffer},
+		  mFillMode{FillMode},
 		  mVertexShader{std::move(VertexShader)},
 		  mPixelShader{std::move(PixelShader)} {
     }
@@ -88,10 +89,11 @@ namespace Renderer {
         }
 
         D3D11_RASTERIZER_DESC Description{};
-        Description.FillMode = D3D11_FILL_SOLID;
+        Description.FillMode = mFillMode;
         Description.CullMode = mTwoSided ? D3D11_CULL_NONE : D3D11_CULL_BACK;
         Description.DepthClipEnable = true;
         Description.ScissorEnable = mPass == Renderer::EMeshPass::ShadowDepth;
+        Description.AntialiasedLineEnable = mFillMode == D3D11_FILL_WIREFRAME;
 
         if (FAILED(Device->CreateRasterizerState(&Description, mRasterizer.GetAddressOf()))) {
             Error = "Cannot create the material rasterizer";
