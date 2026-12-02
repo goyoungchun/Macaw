@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -22,6 +24,7 @@ namespace Engine {
 
     /** @brief 지형 생성 및 높이맵 로드 진단에 사용하는 로그 범주입니다. */
     namespace {
+        constexpr Int32 HeightEditBlockSide{32};
         DEFINE_LOG_CATEGORY_STATIC(LogLandscape, Log, All); ///< 높이맵 로딩 실패를 기록하는 로그 범주입니다.
     }
 
@@ -125,6 +128,144 @@ namespace Engine {
         DestroyProxies(ExistingProxies);
 
         return true;
+    }
+
+    bool ALandscape::SculptHeight(const Engine::ULandscapeComponent& HitTile, std::span<const FVector2> Centers, float Radius, float Falloff, float Amount) {
+        const auto* Proxy{CoreUObject::Cast<Engine::ALandscapeStreamingProxy>(HitTile.GetOwner())};
+        const bool OwnsTile{Proxy != nullptr ? Proxy->GetLandscapeActor().Get() == this : HitTile.GetOwner() == this};
+        const Uint64 QuadsX{Proxy != nullptr ? Proxy->mHeightmapQuadsX : GetSizeXInQuads()};
+        const Uint64 QuadsY{Proxy != nullptr ? Proxy->mHeightmapQuadsY : GetSizeYInQuads()};
+        Engine::UWorld* World{GetWorld()};
+
+        if (World == nullptr || World->IsDispatching() || World->GetPlayState() != Engine::EWorldPlayState::Stopped || IsPendingDestroy() || !OwnsTile || QuadsX == 0 || QuadsY == 0 || QuadsX >= std::numeric_limits<Int32>::max() || QuadsY >= std::numeric_limits<Int32>::max() || !std::isfinite(Radius) || Radius <= 0.0f || !std::isfinite(Falloff) || !std::isfinite(Amount) || Amount == 0.0f) {
+            return false;
+        }
+
+        const auto* Source{ResolveHeightmapSource(World->GetAssets())};
+        const auto Encoding{GetSculptHeightEncoding(Source)};
+        const bool FlipY{Proxy != nullptr ? Proxy->mFlipHeightmapY : mFlipHeightmapY};
+        const float InnerRadius{Radius * (1.0f - std::clamp(Falloff, 0.0f, 1.0f))};
+        const Int32 LastX{static_cast<Int32>(QuadsX)};
+        const Int32 LastY{static_cast<Int32>(QuadsY)};
+        Int32 MinX{LastX};
+        Int32 MinY{LastY};
+        Int32 MaxX{-1};
+        Int32 MaxY{-1};
+
+        for (const FVector2& Center : Centers) {
+            if (!std::isfinite(Center.x) || !std::isfinite(Center.y) || Center.x + Radius < 0.0f || Center.y + Radius < 0.0f || static_cast<double>(Center.x) - Radius > LastX || static_cast<double>(Center.y) - Radius > LastY) {
+                continue;
+            }
+
+            const Int32 StartX{static_cast<Int32>(std::max(0.0, std::ceil(static_cast<double>(Center.x) - Radius)))};
+            const Int32 StartY{static_cast<Int32>(std::max(0.0, std::ceil(static_cast<double>(Center.y) - Radius)))};
+            const Int32 EndX{static_cast<Int32>(std::min(static_cast<double>(LastX), std::floor(static_cast<double>(Center.x) + Radius)))};
+            const Int32 EndY{static_cast<Int32>(std::min(static_cast<double>(LastY), std::floor(static_cast<double>(Center.y) + Radius)))};
+
+            for (Int32 Y{StartY}; Y <= EndY; ++Y) {
+                for (Int32 X{StartX}; X <= EndX; ++X) {
+                    const float Distance{std::hypot(static_cast<float>(X) - Center.x, static_cast<float>(Y) - Center.y)};
+                    if (Distance >= Radius) {
+                        continue;
+                    }
+
+                    const float Alpha{Distance <= InnerRadius ? 1.0f : (Radius - Distance) / (Radius - InnerRadius)};
+                    const float Weight{Alpha * Alpha * (3.0f - 2.0f * Alpha)};
+                    const Int32 BlockX{X / HeightEditBlockSide};
+                    const Int32 BlockY{Y / HeightEditBlockSide};
+                    const Index_t Index{static_cast<Index_t>(Y % HeightEditBlockSide) * HeightEditBlockSide + X % HeightEditBlockSide};
+                    const auto* Block{FindHeightEditBlock(BlockX, BlockY)};
+                    const float Previous{Block != nullptr && Index < Block->mDeltas.size() ? Block->mDeltas[Index] : 0.0f};
+                    const std::int64_t SourceY{FlipY ? LastY - Y : Y};
+                    const double Base{Source != nullptr ? Source->Sample(X, SourceY, QuadsX, QuadsY) : 0.0f};
+                    const double Low{std::max<double>(Encoding.mMinimum - Base, std::numeric_limits<float>::lowest())};
+                    const double High{std::min<double>(Encoding.mMaximum - Base, std::numeric_limits<float>::max())};
+                    const float Next{static_cast<float>(std::clamp(Previous + static_cast<double>(Amount) * Weight, Low, High))};
+                    if (Previous == Next) {
+                        continue;
+                    }
+
+                    AddHeightEditBlock(BlockX, BlockY).mDeltas[Index] = Next;
+                    MinX = std::min(MinX, X);
+                    MinY = std::min(MinY, Y);
+                    MaxX = std::max(MaxX, X);
+                    MaxY = std::max(MaxY, Y);
+                }
+            }
+        }
+
+        if (MaxX < MinX) {
+            return false;
+        }
+
+        RefreshSculptHeight(Source, MinX, MinY, MaxX, MaxY);
+
+        return true;
+    }
+
+    void ALandscape::FinishSculptHeight() {
+        FinishHeightmapCollision();
+        for (const auto& Reference : GetStreamingProxies()) {
+            if (auto* Proxy{Reference.Get()}) {
+                Proxy->FinishHeightmapCollision();
+            }
+        }
+    }
+
+    void ALandscape::RefreshSculptHeight(const Engine::FLandscapeHeightmapSource* Source, Int32 MinX, Int32 MinY, Int32 MaxX, Int32 MaxY) {
+        RefreshHeightmapPages(*this, Source, MinX, MinY, MaxX, MaxY);
+        for (const auto& Reference : GetStreamingProxies()) {
+            if (auto* Proxy{Reference.Get()}) {
+                Proxy->RefreshHeightmapPages(*this, Source, MinX, MinY, MaxX, MaxY);
+            }
+        }
+    }
+
+    const Engine::FLandscapeHeightEditBlock* ALandscape::FindHeightEditBlock(Int32 X, Int32 Y) const {
+        const auto Key{std::pair{Y, X}};
+        const auto Entry{std::ranges::lower_bound(mHeightEdits, Key, {}, [](const auto& Block) {
+            return std::pair{Block.mY, Block.mX};
+        })};
+
+        return Entry != mHeightEdits.end() && Entry->mX == X && Entry->mY == Y ? &*Entry : nullptr;
+    }
+
+    Engine::FLandscapeHeightEditBlock& ALandscape::AddHeightEditBlock(Int32 X, Int32 Y) {
+        const auto Key{std::pair{Y, X}};
+        auto Entry{std::ranges::lower_bound(mHeightEdits, Key, {}, [](const auto& Block) {
+            return std::pair{Block.mY, Block.mX};
+        })};
+
+        if (Entry == mHeightEdits.end() || Entry->mX != X || Entry->mY != Y) {
+            Entry = mHeightEdits.emplace(Entry);
+            Entry->mX = X;
+            Entry->mY = Y;
+        }
+
+        Entry->mDeltas.resize(HeightEditBlockSide * HeightEditBlockSide);
+
+        return *Entry;
+    }
+
+    float ALandscape::SampleHeight(const Engine::FLandscapeHeightmapSource* Source, std::int64_t X, std::int64_t Y, Uint64 QuadsX, Uint64 QuadsY, bool FlipY) const {
+        const std::int64_t SampleX{std::clamp<std::int64_t>(X, 0, static_cast<std::int64_t>(QuadsX))};
+        const std::int64_t SampleY{std::clamp<std::int64_t>(Y, 0, static_cast<std::int64_t>(QuadsY))};
+        const std::int64_t SourceY{FlipY ? static_cast<std::int64_t>(QuadsY) - SampleY : SampleY};
+        const float Base{Source != nullptr && QuadsX != 0 && QuadsY != 0 ? Source->Sample(SampleX, SourceY, QuadsX, QuadsY) : 0.0f};
+        const auto* Block{FindHeightEditBlock(static_cast<Int32>(SampleX / HeightEditBlockSide), static_cast<Int32>(SampleY / HeightEditBlockSide))};
+        const Index_t Index{static_cast<Index_t>(SampleY % HeightEditBlockSide) * HeightEditBlockSide + SampleX % HeightEditBlockSide};
+
+        return Block != nullptr && Index < Block->mDeltas.size() ? Base + Block->mDeltas[Index] : Base;
+    }
+
+    Engine::FLandscapeHeightEncoding ALandscape::GetSculptHeightEncoding(const Engine::FLandscapeHeightmapSource* Source) const {
+        const auto Base{Source != nullptr ? Source->GetHeightEncoding() : Engine::FLandscapeHeightEncoding{}};
+        const double Padding{std::max(256.0, (static_cast<double>(Base.mMaximum) - Base.mMinimum) * 0.25)};
+        const float Minimum{static_cast<float>(std::max<double>(Base.mMinimum - Padding, std::numeric_limits<float>::lowest()))};
+        const double UpperPadding{Base.mMinimum == Base.mMaximum ? Padding * (32767.0 / 32768.0) : Padding};
+        const float Maximum{static_cast<float>(std::min<double>(Base.mMaximum + UpperPadding, std::numeric_limits<float>::max()))};
+
+        return {Minimum, Maximum};
     }
 
     void ALandscape::SetHeightmapPath(Core::FString Path) {

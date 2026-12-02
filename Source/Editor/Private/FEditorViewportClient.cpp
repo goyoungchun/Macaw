@@ -52,6 +52,7 @@
 #include "CoreUObject/Reflection/Cast.h"
 #include "Editor/FEditorContext.h"
 #include "Editor/FViewportCommandInfo.h"
+#include "Editor/Landscape/FLandscapeWidget.h"
 #include "Engine/FProject.h"
 #include "Asset/FAssetManager.h"
 #include "Asset/UStaticMesh.h"
@@ -96,6 +97,16 @@ namespace Editor {
         mContext = Context;
         mFocusActive = false;
         mActorIconTextures = {};
+    }
+
+    void Editor::FEditorViewportClient::SetLandscapeWidget(Editor::FLandscapeWidget* Widget) {
+        mLandscapeWidget = Widget;
+    }
+
+    void Editor::FEditorViewportClient::ReleaseLandscapeInput(const Engine::FSceneViewport* Viewport) {
+        if (mLandscapeWidget != nullptr) {
+            mLandscapeWidget->ReleaseViewport(Viewport);
+        }
     }
 
     /**
@@ -240,12 +251,47 @@ namespace Editor {
         UpdateCameraFocus(DeltaTime);
 
         if (mViewMode == Engine::EViewMode::PhysicsBodies) {
+            ReleaseLandscapeInput(Viewport);
+
             if (!PreviewingCamera) {
                 NavigateCamera(Input, Size, DeltaTime);
             }
 
             return;
         }
+
+        if (!PreviewingCamera && mLandscapeWidget != nullptr && mLandscapeWidget->IsSculptActive(*mContext)) {
+            const Engine::FSceneView View{CalcSceneView(Size)};
+            Engine::FHitProxy Hit{};
+            FVector HitPoint{};
+            FRay Ray{};
+            float Distance{std::numeric_limits<float>::max()};
+
+            if (Input.mHovered && !Input.mRightDown && !Input.mMiddleDown && !Input.mAlt && !Input.mControl && View.Deproject(Input.mMouse, Ray)) {
+                for (const auto* Level : mContext->GetWorld()->GetActiveLevels()) {
+                    if (Level != nullptr) {
+                        const auto LevelHit{FindObjectHitProxy(*Level, View, Ray, Distance)};
+                        if (LevelHit.mType == Engine::EHitProxyType::Object) {
+                            Hit = LevelHit;
+                        }
+                    }
+                }
+
+                if (Hit.mType == Engine::EHitProxyType::Object) {
+                    HitPoint = Ray.mOrigin + Ray.mDirection * Distance;
+                }
+            }
+
+            mLandscapeWidget->InputSculpt(*Viewport, Input, Hit, HitPoint, DeltaTime);
+            if (mGizmo.IsDragging()) {
+                mGizmo.Cancel();
+            }
+            NavigateCamera(Input, Size, DeltaTime);
+
+            return;
+        }
+
+        ReleaseLandscapeInput(Viewport);
 
         if (!mGizmo.IsDragging() && Input.mFocused && !Input.mRightDown && !Input.mAlt && !Input.mControl) {
             bool ModeRequested{};
@@ -709,7 +755,11 @@ namespace Editor {
             }
         }
 
-        mGizmo.Draw(View, mDrawInterface);
+        if (GetPreviewCamera() == nullptr && mLandscapeWidget != nullptr && mLandscapeWidget->IsSculptActive(*mContext)) {
+            mLandscapeWidget->DrawBrush(*Viewport, mDrawInterface);
+        } else {
+            mGizmo.Draw(View, mDrawInterface);
+        }
 
         Engine::FSceneViewFamily Family{World->GetScene(), Viewport->GetRenderTarget(), View, &mDrawInterface, mViewMode, mShowFlags, mShowFlags.mGrid ? mGridSpacing : 0.0f};
 
@@ -1205,17 +1255,23 @@ namespace Editor {
             return {};
         }
 
-        Engine::FHitProxy Result{};
         float Closest{std::numeric_limits<float>::max()};
 
-        if (World->GetPersistentLevel() == nullptr || mContext->GetRenderer() == nullptr) {
+        const auto* Level{World->GetPersistentLevel()};
+
+        return Level != nullptr ? FindObjectHitProxy(*Level, View, Ray, Closest) : Engine::FHitProxy{};
+    }
+
+    Engine::FHitProxy Editor::FEditorViewportClient::FindObjectHitProxy(const Engine::ULevel& Level, const Engine::FSceneView& View, const FRay& Ray, float& Closest) const {
+        Engine::FHitProxy Result{};
+        if (mContext->GetRenderer() == nullptr) {
             return Result;
         }
 
         const FVector Right{View.mView(0, 0), View.mView(1, 0), View.mView(2, 0)};
         const FVector Up{View.mView(0, 1), View.mView(1, 1), View.mView(2, 1)};
 
-        for (const auto& Actor : World->GetPersistentLevel()->GetActors()) {
+        for (const auto& Actor : Level.GetActors()) {
             if (!Actor->IsVisible()) {
                 continue;
             }

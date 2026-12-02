@@ -302,6 +302,32 @@ namespace Engine {
         }
     }
 
+    void ULandscapeComponent::RefreshHeightmap(const Engine::FLandscapeHeightEncoding& Encoding, bool HeightsChanged) {
+        mHeightmapRegion.mHeightEncoding = Encoding;
+
+        if (HeightsChanged) {
+            const auto* Texture{mHeightmapRegion.mTexture.Get()};
+            if (mBaseGrid != nullptr && Texture != nullptr) {
+                mLocalBounds = mHeightmapRegion.GetBounds(*Texture, mBaseGrid->GetMeshData().GetBounds());
+            }
+
+            mHeightmapCollisionDirty = true;
+        }
+
+        MarkRenderStateDirty();
+    }
+
+    void ULandscapeComponent::FinishHeightmapCollision() {
+        if (!mHeightmapCollisionDirty) {
+            return;
+        }
+
+        mHeightmapCollisionDirty = false;
+        if (auto* Collision{GetCollisionComponent()}) {
+            Collision->RefreshHeightfield();
+        }
+    }
+
     bool ULandscapeComponent::BuildPickingGrid(const Core::TArray<Uint8>& QuadHoleMasks, std::shared_ptr<Asset::UStaticMesh>& Grid) const {
         if (!QuadHoleMasks.empty() && (QuadHoleMasks.size() != static_cast<Index_t>(mQuadsPerSide) * mQuadsPerSide ||
             std::ranges::any_of(QuadHoleMasks, [](Uint8 Mask) { return Mask > PhysicsRuntime::HeightFieldQuadHole; }))) {

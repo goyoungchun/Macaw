@@ -13,6 +13,9 @@ void FLevelEditorModeManager::RegisterTabs(FEditorAssetCatalog& Catalog, FAssetT
     mActiveMode = ELevelEditorMode::Select;
     mTabs.RegisterWidget("Landscape", "Landscape", mLandscapeWidget, EEditorDockRegion::Left, EEditorTabRole::ModePanel, true);
     mTabs.FindTab("Landscape")->SetIcon(EEditorIcon::Landscape);
+    mTabs.FindTab("Landscape")->SetClosedHandler([this]() {
+        ActivateMode(ELevelEditorMode::Select);
+    });
     mTabs.SetDefaultVisible("Landscape", false);
 }
 
@@ -21,7 +24,10 @@ ELevelEditorMode FLevelEditorModeManager::GetActiveMode() const {
 }
 
 void FLevelEditorModeManager::ActivateMode(ELevelEditorMode Mode) {
-    mActiveMode = Mode;
+    if (mActiveMode != Mode) {
+        mActiveMode = Mode;
+        mLandscapeWidget.SetModeActive(Mode == ELevelEditorMode::Landscape);
+    }
 
     if (Mode == ELevelEditorMode::Select) {
         mTabs.SetVisible("Landscape", false);
@@ -30,4 +36,8 @@ void FLevelEditorModeManager::ActivateMode(ELevelEditorMode Mode) {
     }
 
     mTabs.FindTab("Landscape")->Open();
+}
+
+FLandscapeWidget& FLevelEditorModeManager::GetLandscapeWidget() {
+    return mLandscapeWidget;
 }

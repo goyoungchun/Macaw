@@ -2505,6 +2505,16 @@ namespace Editor {
         return true;
     }
 
+    bool Editor::FEditorContext::SculptLandscape(Engine::ALandscape& Landscape, const Engine::ULandscapeComponent& HitTile, std::span<const FVector2> Centers, float Radius, float Falloff, float Amount) {
+        if (!CanModifyScene() || !IsSceneEditActive() || Landscape.GetWorld() != GetWorld() || !Landscape.SculptHeight(HitTile, Centers, Radius, Falloff, Amount)) {
+            return false;
+        }
+
+        NoteSceneEdit();
+
+        return true;
+    }
+
     bool Editor::FEditorContext::BuildLandscape(CoreUObject::TObjectRef<Engine::ALandscape> Landscape) {
         auto* Actor{ CoreUObject::Cast<Engine::ALandscape>(ResolveObject(Landscape)) };
 

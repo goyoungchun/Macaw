@@ -17,6 +17,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <memory>
 
 class dtNavMesh;
@@ -28,6 +29,7 @@ namespace PhysicsRuntime {
 namespace Engine {
     class FPrimitiveDrawInterface;
     class ALandscape;
+    class ULandscapeComponent;
     class ALevelSequenceActor;
     class UEngine;
     class FProject;
@@ -499,6 +501,7 @@ namespace Editor {
          * @return 루트 지형과 모든 영역을 생성했으면 true입니다.
          */
         bool CreateLandscape(const Editor::FLandscapeCreateSettings& Settings, Core::FString& Error);
+        bool SculptLandscape(Engine::ALandscape& Landscape, const Engine::ULandscapeComponent& HitTile, std::span<const FVector2> Centers, float Radius, float Falloff, float Amount);
         /**
          * @brief 현재 설정으로 기존 지형의 스트리밍 영역을 다시 빌드하고 장면 변경을 기록합니다.
          * @param[in] Landscape 편집 월드에서 다시 빌드할 루트 지형 참조입니다.

@@ -11,6 +11,8 @@
 #include "CoreUObject/Reflection/TNativeEnum.h"
 #include "Engine/Landscape/ALandscapeProxy.h"
 #include "Engine/Landscape/ALandscapeStreamingProxy.h"
+#include <span>
+
 #include "ALandscape.generated.h"
 
 namespace Asset {
@@ -20,6 +22,23 @@ namespace Asset {
 namespace Engine {
     class FLandscapeHeightmapSource;
     class FLandscapeSplatMapSource;
+
+    USTRUCT()
+    struct FLandscapeHeightEditBlock {
+        GENERATED_BODY()
+
+    private:
+        friend class ALandscape;
+
+        UPROPERTY(Serialize)
+        Int32 mX{};
+
+        UPROPERTY(Serialize)
+        Int32 mY{};
+
+        UPROPERTY(Serialize)
+        Core::TArray<float> mDeltas{};
+    };
 
 
     /** @brief 컴포넌트 안의 섹션 배치를 지정합니다. */
@@ -46,6 +65,9 @@ namespace Engine {
          * @return 정지 상태의 월드에서 모든 영역을 생성하고 기존 프록시를 교체했으면 true입니다.
          */
         bool BuildLandscape(Core::FString& Error);
+
+        bool SculptHeight(const Engine::ULandscapeComponent& HitTile, std::span<const FVector2> Centers, float Radius, float Falloff, float Amount);
+        void FinishSculptHeight();
         /**
          * @brief 높이맵 경로를 저장하고 이전 로드 결과와 오류를 비웁니다.
          * @param[in] Path 프로젝트 텍스처 경로입니다. 비우면 평평한 지형을 사용합니다.
@@ -140,6 +162,12 @@ namespace Engine {
             bool mResolved{};
         };
 
+        const Engine::FLandscapeHeightEditBlock* FindHeightEditBlock(Int32 X, Int32 Y) const;
+        Engine::FLandscapeHeightEditBlock& AddHeightEditBlock(Int32 X, Int32 Y);
+        float SampleHeight(const Engine::FLandscapeHeightmapSource* Source, std::int64_t X, std::int64_t Y, Uint64 QuadsX, Uint64 QuadsY, bool FlipY) const;
+        Engine::FLandscapeHeightEncoding GetSculptHeightEncoding(const Engine::FLandscapeHeightmapSource* Source) const;
+        void RefreshSculptHeight(const Engine::FLandscapeHeightmapSource* Source, Int32 MinX, Int32 MinY, Int32 MaxX, Int32 MaxY);
+
         void ResolveSplatData(Asset::FAssetManager& Assets);
         Engine::FLandscapeWeightmapData BakeComponentWeightmap(Asset::FAssetManager& Assets, Uint32 TileX, Uint32 TileY, Uint32 Quads, Uint64 TotalQuadsX, Uint64 TotalQuadsY);
 
@@ -179,6 +207,9 @@ namespace Engine {
 
         UPROPERTY(Serialize)
         Core::FString mHeightmapPath{}; ///< 높이맵 원본 텍스처의 경로입니다.
+
+        UPROPERTY(Serialize)
+        Core::TArray<Engine::FLandscapeHeightEditBlock> mHeightEdits{};
 
         UPROPERTY(Edit, Serialize, Category = "Landscape Splat", Name = "Landscape Material", Meta = (AssetType = "Material"))
         Core::FString mLandscapeMaterialPath{};

@@ -22,14 +22,17 @@
 namespace Engine {
     class AActor;
     class UCameraComponent;
+    class ULevel;
     class UPrimitiveComponent;
 }
 
 struct FBox;
+struct FRay;
 
 namespace Editor {
 
     class FEditorContext;
+    class FLandscapeWidget;
 
     /**
      * @brief 에디터 카메라, 선택, 변환 도구 상태와 공통 명령을 관리하고 기즈모 입력 및 장면 뷰 생성을 담당합니다.
@@ -68,6 +71,9 @@ namespace Editor {
          * @param[in] Context 새 비소유 컨텍스트이며 nullptr이면 기존 연결을 유지합니다.
          */
         void SetEditorContext(Editor::FEditorContext* Context);
+
+        void SetLandscapeWidget(Editor::FLandscapeWidget* Widget);
+        void ReleaseLandscapeInput(const Engine::FSceneViewport* Viewport);
 
         /**
          * @brief 선택한 액터가 화면에 들어오도록 카메라 위치와 중심을 조정합니다.
@@ -423,6 +429,8 @@ namespace Editor {
          */
         FBox CalcComponentBounds(const Engine::UPrimitiveComponent* Component, const Engine::FSceneView& View) const;
 
+        Engine::FHitProxy FindObjectHitProxy(const Engine::ULevel& Level, const Engine::FSceneView& View, const FRay& Ray, float& Closest) const;
+
         /**
          * @brief 컴포넌트 경계 상자의 여덟 월드 모서리를 계산합니다.
          * @param[in] Component 경계를 계산할 컴포넌트의 비소유 주소입니다.
@@ -436,6 +444,7 @@ namespace Editor {
          * @brief 연결된 공통 편집 컨텍스트입니다.
          */
         Editor::FEditorContext* mContext{};
+        Editor::FLandscapeWidget* mLandscapeWidget{};
 
         /**
          * @brief 에디터 카메라의 월드 위치입니다.

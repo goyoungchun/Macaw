@@ -128,6 +128,9 @@ void FLevelEditorToolkit::RegisterTabs() {
 
     mTabs.RegisterWidget("PlaceActors", "Place Actors", mPlaceActorsWidget, EEditorDockRegion::Left, EEditorTabRole::Panel, true);
     mModes.RegisterTabs(*mAssetCatalog, *mThumbnails);
+    for (Index_t Index{}; auto* Viewport{mViewportLayout.GetViewport(Index)}; ++Index) {
+        Viewport->GetClient()->SetLandscapeWidget(&mModes.GetLandscapeWidget());
+    }
     mTabs.RegisterWidget("Outliner", "Outliner", mOutlinerWidget, EEditorDockRegion::Outliner, EEditorTabRole::Panel, false, "Outliner###World Outliner");
     mTabs.RegisterWidget("Details", "Details", mDetailsWidget, EEditorDockRegion::Details, EEditorTabRole::Panel, false);
 	mTabs.RegisterWidget("WorldSettings", "World Settings", mWorldSettingsWidget, EEditorDockRegion::Details, EEditorTabRole::Panel, false);
@@ -318,6 +321,8 @@ void FLevelEditorToolkit::Shutdown() {
     mMessages.Reset();
     mCloseRequested = false;
     mPlaceActorsWidget.ClearIcons();
+    mModes.GetLandscapeWidget().SetModeActive(false);
+    mViewport->GetClient()->SetLandscapeWidget(nullptr);
     mShell.reset();
     mSettings.reset();
     mDrawers.reset();

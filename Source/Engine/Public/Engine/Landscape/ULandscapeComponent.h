@@ -134,6 +134,7 @@ namespace Engine {
         void SetQuadsPerSide(Uint32 Quads);
 
     private:
+        friend class ALandscapeProxy;
         friend class ALandscapeStreamingProxy; ///< 프록시가 영역 원점 변경 후 소유 타일을 재배치할 수 있게 합니다.
         friend class ULandscapeHeightfieldCollisionComponent;
 
@@ -155,6 +156,8 @@ namespace Engine {
         Engine::ULandscapeSubsystem* GetLandscapeSubsystem() const;
         /** @brief 타일의 높이맵과 배치를 갱신합니다. */
         void UpdateTile();
+        void RefreshHeightmap(const Engine::FLandscapeHeightEncoding& Encoding, bool HeightsChanged);
+        void FinishHeightmapCollision();
         /** @brief 홀 마스크를 검증하고 원본 해상도의 피킹 격자를 준비합니다. */
         bool BuildPickingGrid(const Core::TArray<Uint8>& QuadHoleMasks, std::shared_ptr<Asset::UStaticMesh>& Grid) const;
         /** @brief 필요하면 프록시 루트에 부착하고 영역 원점을 기준으로 타일을 배치합니다. */
@@ -181,6 +184,7 @@ namespace Engine {
 
         std::shared_ptr<Asset::UStaticMesh> mBaseGrid{}; ///< 원본 격자와 타일 전체 경계를 유지합니다.
         std::shared_ptr<Asset::UStaticMesh> mGrid{}; ///< 원본 해상도에서 피킹에 사용하는 홀 필터링 격자입니다.
+        bool mHeightmapCollisionDirty{};
         Engine::FLandscapeHeightmapRegion mHeightmapRegion{}; ///< 높이맵 텍스처에서 이 타일이 읽는 영역입니다.
         Engine::FLandscapeWeightmapData mWeightmapData{}; ///< 타일 등록 중 생성한 가중치 리소스입니다.
         CoreUObject::TObjectRef<Engine::ULandscapeHeightfieldCollisionComponent> mCollisionComponent{};

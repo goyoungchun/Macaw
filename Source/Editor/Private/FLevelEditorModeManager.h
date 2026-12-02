@@ -46,6 +46,7 @@ namespace Editor {
          * @param[in] Mode 전환할 레벨 편집 모드입니다.
          */
         void ActivateMode(Editor::ELevelEditorMode Mode);
+        Editor::FLandscapeWidget& GetLandscapeWidget();
 
     private:
         Editor::FEditorTabManager& mTabs; ///< 모드 패널을 등록하고 표시하는 탭 관리자 참조입니다.

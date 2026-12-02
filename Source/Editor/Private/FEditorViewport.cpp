@@ -222,6 +222,7 @@ namespace Editor {
     void Editor::FEditorViewport::ReleaseInput() {
         SetPlayInputCaptured(false);
         mClient.GetGizmo().Cancel();
+        mClient.ReleaseLandscapeInput(mViewport.get());
         mMouseCaptured = false;
         mActorContextClick = false;
         mPlayInputCaptured = false;
@@ -417,6 +418,8 @@ namespace Editor {
                     }
 
                     mClient.Input(mViewport.get(), State, DeltaTime);
+                } else {
+                    mClient.ReleaseLandscapeInput(mViewport.get());
                 }
 
                 Submitted = true;
@@ -424,6 +427,7 @@ namespace Editor {
         }
 
         if (!Submitted) {
+            mClient.ReleaseLandscapeInput(mViewport.get());
             SetPlayInputCaptured(false);
             mActorContextClick = false;
         }

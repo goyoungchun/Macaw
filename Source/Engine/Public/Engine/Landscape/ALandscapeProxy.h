@@ -13,6 +13,7 @@
 
 namespace Engine {
 
+    class FLandscapeHeightmapSource;
     class ULandscapeHeightfieldCollisionComponent;
 
     /** @brief 지형 타일 컴포넌트와 공유 높이맵 텍스처를 관리하는 기반 액터입니다. */
@@ -65,6 +66,9 @@ namespace Engine {
          * @return 텍스처 참조와 샘플 범위입니다. 텍스처 준비에 실패하면 빈 영역입니다.
          */
         Engine::FLandscapeHeightmapRegion AcquireHeightmapRegion(Uint32 TileX, Uint32 TileY, Uint32 Quads);
+
+        void RefreshHeightmapPages(const Engine::ALandscape& Landscape, const Engine::FLandscapeHeightmapSource* Source, Int32 MinX, Int32 MinY, Int32 MaxX, Int32 MaxY);
+        void FinishHeightmapCollision();
         /** @brief 전체 지형의 SplatMap에서 지정한 타일의 가중치를 굽습니다. */
         Engine::FLandscapeWeightmapData AcquireWeightmap(Uint32 TileX, Uint32 TileY, Uint32 Quads);
         /**
