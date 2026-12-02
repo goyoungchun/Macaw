@@ -15,7 +15,9 @@
 #include <cmath>
 #include <format>
 #include <imgui.h>
+#pragma warning(push, 0)
 #include <imgui_neo_sequencer.h>
+#pragma warning(pop)
 
 using namespace Core::Literals;
 

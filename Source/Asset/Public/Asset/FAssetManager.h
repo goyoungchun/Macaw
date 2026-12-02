@@ -102,6 +102,7 @@ namespace Asset {
     public:
 
         bool RefreshAssetRegistry(Core::FString& Error);
+        static bool IsImportSource(const std::filesystem::path& Path);
         static bool IsTextureSource(const std::filesystem::path& Path);
         std::filesystem::path FindAssetPath(const Core::FGuid& Guid, Core::FString& Error);
         CoreUObject::UObject* LoadAsset(const Core::FGuid& Guid, Core::FString& Error, const CoreUObject::UClass* ExpectedClass = nullptr);
@@ -530,6 +531,8 @@ namespace Asset {
         bool SaveAssetFile(const std::filesystem::path& Path, Asset::EAssetType Type, std::span<const Uint8> Payload, Core::FString& Error, const Core::FGuid& Guid);
         Core::FGuid GetSaveIdentity(const std::filesystem::path& Path, const Core::FGuid& Guid) const;
         bool ValidateAssetIdentity(const std::filesystem::path& Path, const Core::FGuid& Guid, Core::FString& Error);
+
+        bool ImportNativeAsset(const std::filesystem::path& Source, const std::filesystem::path& Parent, std::filesystem::path& ImportedPath, Core::FString& Error);
 
         /**
          * @brief 원본 메시와 재질·외부 텍스처를 임포트 옵션에 따라 프로젝트 에셋으로 가져와 메시 참조를 저장합니다.

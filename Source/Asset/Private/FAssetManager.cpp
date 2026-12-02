@@ -2020,6 +2020,12 @@ namespace Asset {
         return false;
     }
 
+    bool FAssetManager::IsImportSource(const std::filesystem::path& Path) {
+        const auto Extension{Core::FilePath::ToLowerExtension(Path)};
+
+        return Extension == L".masset" || Extension == L".hlsl" || IsTextureSource(Path) || IMeshImporter::IsSupported(Path);
+    }
+
     bool FAssetManager::IsTextureSource(const std::filesystem::path& Path) {
         const auto Extension{Core::FilePath::ToLowerExtension(Path)};
 
@@ -2045,9 +2051,10 @@ namespace Asset {
             return ImportShader(Source, Directory, ImportedPath, Error);
         }
 
+        const bool NativeAsset{Extension == L".masset"};
         const bool Texture{IsTextureSource(Source)};
 
-        if (!Texture && !Asset::IMeshImporter::IsSupported(Source)) {
+        if (!NativeAsset && !Texture && !Asset::IMeshImporter::IsSupported(Source)) {
             Error = "Unsupported import file type: " + Core::FilePath::ToUtf8(Source.filename());
 
             return false;
@@ -2065,6 +2072,10 @@ namespace Asset {
             Error = "Cannot read the import source";
 
             return false;
+        }
+
+        if (NativeAsset) {
+            return ImportNativeAsset(Source, Parent, ImportedPath, Error);
         }
 
         std::filesystem::create_directories(Parent, Code);
@@ -2123,6 +2134,61 @@ namespace Asset {
         ImportedPath = Target.lexically_relative(mContentRoot);
 
         Scope.Commit();
+
+        return true;
+    }
+
+    bool FAssetManager::ImportNativeAsset(const std::filesystem::path& Source, const std::filesystem::path& Parent, std::filesystem::path& ImportedPath, Core::FString& Error) {
+        EAssetType Type{};
+        Core::FGuid Guid{Core::FGuid::Null()};
+
+        if (!FAssetFile::GetIdentity(Source, Type, Guid, Error)) {
+            return false;
+        }
+
+        if (Type == EAssetType::Redirector) {
+            Error = "Asset redirectors cannot be imported";
+
+            return false;
+        }
+
+        auto Target{Parent / Source.filename()};
+        Target.replace_extension(L".masset");
+
+        std::error_code Code{};
+        const bool Exists{std::filesystem::exists(Target, Code)};
+        if (Code || Exists) {
+            Error = Code ? "Cannot check the import destination: " + Code.message() : "An entry already exists at the import destination";
+
+            return false;
+        }
+
+        if (Guid.IsValid()) {
+            if (RenderCore::UShader::FindBuiltin(Guid) != nullptr) {
+                Error = "The asset GUID is reserved for a built-in shader";
+
+                return false;
+            }
+
+            if (!ValidateAssetIdentity(Target, Guid, Error)) {
+                return false;
+            }
+        }
+
+        const auto Relative{GetRelativePath(Target, Error)};
+        if (Relative.empty()) {
+            return false;
+        }
+
+        std::filesystem::create_directories(Parent, Code);
+        if (Code || !std::filesystem::copy_file(Source, Target, std::filesystem::copy_options::none, Code)) {
+            Error = "Cannot copy the asset to the import destination: " + Code.message();
+
+            return false;
+        }
+
+        ImportedPath = Core::FilePath::FromUtf8(Relative);
+        RetireAssets(Target);
 
         return true;
     }

@@ -1252,6 +1252,10 @@ void FContentBrowserWidget::DrawContentContextMenu(const std::filesystem::path& 
         mImports.ImportAsset();
     }
 
+    if (ImGui::MenuItem("Import Folder...", nullptr, false, CanEdit)) {
+        mImports.ImportAsset(true);
+    }
+
     ImGui::Separator();
 
     const auto FixUpDirectory{mContentFolders.contains(mSelectedContentPath) ? mSelectedContentPath : mContentDirectory};

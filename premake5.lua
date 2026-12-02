@@ -144,6 +144,7 @@ for _, Name in ipairs(ModuleNames) do
         files { ImageEditor .. "/**.h", ImageEditor .. "/addons/imguiyesaddons/imguiimageeditor.cpp", TextureInspector .. "/**.h", TextureInspector .. "/**.cpp" }
         filter ("files:" .. ImageEditor .. "/addons/imguiyesaddons/imguiimageeditor.cpp")
             defines { "IMGUIIMAGEEDITOR_ENABLE_NON_STB_PLUGINS" }
+            warnings "Off"
         filter {}
     end
 

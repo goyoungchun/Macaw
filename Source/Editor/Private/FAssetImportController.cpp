@@ -8,6 +8,7 @@
 #include "Core/Literals/UnitLiterals.h"
 #include "Core/FilePath.h"
 #include "Editor/FEditorContext.h"
+#include "Editor/FProjectDialog.h"
 #include "Engine/FProject.h"
 #include "Asset/Import/IMeshImporter.h"
 #include "Platform/Window.h"
@@ -53,11 +54,25 @@ void FAssetImportController::BeginFrame() {
     mContentDropBounds.clear();
 }
 
-void FAssetImportController::ImportAsset() {
+void FAssetImportController::ImportAsset(bool Folder) {
+    if (!mContext->CanEditWorld()) {
+        return;
+    }
+
     const auto Directory{mGetDirectory ? mGetDirectory() : std::filesystem::path{}};
 
     if (Core::FilePath::GetContentMount(Directory) == Core::FilePath::EContentMount::Engine) {
         mContext->AddLog("Engine content is read-only");
+
+        return;
+    }
+
+    if (Folder) {
+        const auto Source{FProjectDialog::ChooseDirectory(mPlatform->GetWindowHandle(), L"Import Folder")};
+
+        if (!Source.empty()) {
+            RequestImport({Source}, Directory);
+        }
 
         return;
     }
@@ -67,7 +82,7 @@ void FAssetImportController::ImportAsset() {
     Dialog.lStructSize = sizeof(Dialog);
     Dialog.hwndOwner = mPlatform->GetWindowHandle();
     Dialog.lpstrTitle = L"Import Asset";
-    Dialog.lpstrFilter = L"Supported Assets\0*.obj;*.fbx;*.gltf;*.glb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.dds;*.hdr;*.hlsl\0";
+    Dialog.lpstrFilter = L"Supported Assets\0*.masset;*.obj;*.fbx;*.gltf;*.glb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.dds;*.hdr;*.hlsl\0";
     Dialog.lpstrFile = Buffer.data();
     Dialog.nMaxFile = static_cast<DWORD>(Buffer.size());
     Dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -77,7 +92,7 @@ void FAssetImportController::ImportAsset() {
     }
 }
 
-void FAssetImportController::RequestImport(Core::TArray<std::filesystem::path> Sources, const std::filesystem::path& Directory) {
+void FAssetImportController::RequestImport(const Core::TArray<std::filesystem::path>& Sources, const std::filesystem::path& Directory) {
     if (!mContext->CanEditWorld() || Sources.empty()) {
         return;
     }
@@ -88,19 +103,74 @@ void FAssetImportController::RequestImport(Core::TArray<std::filesystem::path> S
         return;
     }
 
-    const bool HasMesh{std::any_of(Sources.begin(), Sources.end(), [](const std::filesystem::path& Source) {
-        return Asset::IMeshImporter::IsSupported(Source);
+    FImportBatch Batch{Directory};
+    for (const auto& Source : Sources) {
+        CollectImportFiles(Batch, Source);
+    }
+
+    if (Batch.mFiles.empty() && Batch.mFailures.empty()) {
+        AddImportFailure(Batch, Sources.front(), "No supported files found");
+    }
+
+    const bool HasMesh{std::any_of(Batch.mFiles.begin(), Batch.mFiles.end(), [](const FImportFile& File) {
+        return Asset::IMeshImporter::IsSupported(File.mSource);
     })};
 
-    // 이미지 원본만 있으면 받을 옵션이 없으므로 바로 가져옵니다.
     if (!HasMesh) {
-        ImportFiles(Sources, Directory, mImportOption);
+        ImportFiles(std::move(Batch), mImportOption);
 
         return;
     }
 
-    mPendingImports.push_back(std::move(Sources));
-    mPendingImportDirectories.push_back(Directory);
+    mPendingImports.push_back(std::move(Batch));
+}
+
+void FAssetImportController::CollectImportFiles(FImportBatch& Batch, const std::filesystem::path& Source) {
+    std::error_code Code{};
+    const auto Status{std::filesystem::status(Source, Code)};
+
+    if (Code || (!std::filesystem::is_directory(Status) && !std::filesystem::is_regular_file(Status))) {
+        AddImportFailure(Batch, Source, Code ? Code.message() : "Cannot read the import source");
+
+        return;
+    }
+
+    if (std::filesystem::is_regular_file(Status)) {
+        if (Asset::FAssetManager::IsImportSource(Source)) {
+            Batch.mFiles.push_back({Source, Batch.mDirectory});
+        } else {
+            AddImportFailure(Batch, Source, "Unsupported import file type");
+        }
+
+        return;
+    }
+
+    auto Folder{Source.lexically_normal()};
+    if (Folder.filename().empty()) {
+        Folder = Folder.parent_path();
+    }
+
+    const auto Destination{Batch.mDirectory / Folder.filename()};
+    std::filesystem::recursive_directory_iterator Iterator{Folder, std::filesystem::directory_options::skip_permission_denied, Code};
+    const std::filesystem::recursive_directory_iterator End{};
+
+    while (!Code && Iterator != End) {
+        const auto& Path{Iterator->path()};
+        std::error_code StatusCode{};
+        if (Asset::FAssetManager::IsImportSource(Path) && std::filesystem::is_regular_file(Iterator->symlink_status(StatusCode))) {
+            Batch.mFiles.push_back({Path, Destination / Path.lexically_relative(Folder).parent_path()});
+        }
+
+        if (StatusCode) {
+            AddImportFailure(Batch, Path, StatusCode.message());
+        }
+
+        Iterator.increment(Code);
+    }
+
+    if (Code) {
+        AddImportFailure(Batch, Source, "Cannot enumerate the import folder: " + Code.message());
+    }
 }
 
 void FAssetImportController::DrawImportOptions() {
@@ -120,23 +190,22 @@ void FAssetImportController::DrawImportOptions() {
         return;
     }
 
-    const auto& Sources{mPendingImports.front()};
+    const auto& Files{mPendingImports.front().mFiles};
     const auto Finish{[this]() {
         mPendingImports.erase(mPendingImports.begin());
-        mPendingImportDirectories.erase(mPendingImportDirectories.begin());
         ImGui::CloseCurrentPopup();
     }};
 
     constexpr std::size_t ListedSources{8};
 
-    ImGui::TextUnformatted(Sources.size() == 1 ? "Importing 1 file:" : ("Importing " + std::to_string(Sources.size()) + " files:").c_str());
+    ImGui::TextUnformatted(Files.size() == 1 ? "Importing 1 file:" : ("Importing " + std::to_string(Files.size()) + " files:").c_str());
 
-    for (Index_t Index{}; Index < std::min(Sources.size(), ListedSources); ++Index) {
-        ImGui::BulletText("%s", Core::FilePath::ToUtf8(Sources[Index].filename()).c_str());
+    for (Index_t Index{}; Index < std::min(Files.size(), ListedSources); ++Index) {
+        ImGui::BulletText("%s", Core::FilePath::ToUtf8(Files[Index].mSource.filename()).c_str());
     }
 
-    if (Sources.size() > ListedSources) {
-        ImGui::TextDisabled("... and %zu more", Sources.size() - ListedSources);
+    if (Files.size() > ListedSources) {
+        ImGui::TextDisabled("... and %zu more", Files.size() - ListedSources);
     }
 
     if (mPendingImports.size() > 1) {
@@ -222,8 +291,8 @@ void FAssetImportController::DrawImportOptions() {
     ImGui::SetItemTooltip("값이 변하지 않는 위치, 회전, 스케일 채널은 키 하나만 저장합니다.");
     ImGui::EndDisabled();
 
-    if (std::any_of(Sources.begin(), Sources.end(), [](const std::filesystem::path& Source) {
-            return !Asset::IMeshImporter::IsSupported(Source);
+    if (std::any_of(Files.begin(), Files.end(), [](const FImportFile& File) {
+            return !Asset::IMeshImporter::IsSupported(File.mSource);
         })) {
         ImGui::TextDisabled("Non-mesh files in this batch are imported without these options.");
     }
@@ -235,11 +304,10 @@ void FAssetImportController::DrawImportOptions() {
     ImGui::BeginDisabled(!Valid);
 
     if (ImGui::Button("Import")) {
-        const auto Batch{Sources};
-        const auto Directory{mPendingImportDirectories.front()};
+        auto Batch{std::move(mPendingImports.front())};
 
         Finish();
-        ImportFiles(Batch, Directory, mImportOption);
+        ImportFiles(std::move(Batch), mImportOption);
     }
 
     ImGui::EndDisabled();
@@ -263,27 +331,27 @@ void FAssetImportController::DrawImportOptions() {
     ImGui::EndPopup();
 }
 
-void FAssetImportController::ImportFiles(const Core::TArray<std::filesystem::path>& Sources, const std::filesystem::path& Directory, const Asset::FAssetImportOption& Option) {
+void FAssetImportController::AddImportFailure(FImportBatch& Batch, const std::filesystem::path& Source, const Core::FString& Error) {
+    const Core::FString Failure{"Cannot import '" + Core::FilePath::ToGenericUtf8(Source) + "': " + Error};
+    mContext->AddLog(Failure);
+    Batch.mFailures += (Batch.mFailures.empty() ? Core::FString{} : "\n") + Failure;
+}
+
+void FAssetImportController::ImportFiles(FImportBatch Batch, const Asset::FAssetImportOption& Option) {
     if (!mContext->CanEditWorld()) {
         return;
     }
 
-    const std::filesystem::path Destination{Directory};
     Asset::FAssetManager* Assets{mContext->GetProject()->GetAssets()};
     std::filesystem::path LastImported{};
-    Core::FString Failures{};
     Uint32 Imported{};
 
-    for (const auto& Source : Sources) {
+    for (const auto& File : Batch.mFiles) {
         std::filesystem::path Target{};
         Core::FString Error{};
 
-        if (!Assets->ImportAsset(Source, Destination, Option, Target, Error)) {
-            const Core::FString Failure{"Cannot import '" + Core::FilePath::ToUtf8(Source.filename()) + "': " + Error};
-
-            mContext->AddLog(Failure);
-
-            Failures += (Failures.empty() ? Core::FString{} : "\n") + Failure;
+        if (!Assets->ImportAsset(File.mSource, File.mDirectory, Option, Target, Error)) {
+            AddImportFailure(Batch, File.mSource, Error);
 
             continue;
         }
@@ -295,7 +363,7 @@ void FAssetImportController::ImportFiles(const Core::TArray<std::filesystem::pat
     }
 
     if (mImported) {
-        mImported(Imported == 1 ? LastImported : Destination, Imported, Failures);
+        mImported(Imported == 1 ? LastImported : Batch.mDirectory, Imported, Batch.mFailures);
     }
 }
 
@@ -389,7 +457,7 @@ void FAssetImportController::ImportDroppedFiles() {
     mDropDirectories.clear();
 
     for (Index_t Index{}; Index < Files.size(); ++Index) {
-        RequestImport(std::move(Files[Index]), Directories[Index]);
+        RequestImport(Files[Index], Directories[Index]);
     }
 }
 

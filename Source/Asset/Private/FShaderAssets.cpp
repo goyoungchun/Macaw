@@ -437,7 +437,7 @@ bool FAssetManager::ImportShader(const std::filesystem::path& Source, const std:
     const auto Target{Parent.empty() ? std::filesystem::path{} : MakeUniqueAssetPath(Parent, Core::FilePath::ToUtf8(Source.stem()) + "_Shader", Error)};
     std::error_code Code{};
 
-    if (Target.empty() || Source.extension() != L".hlsl" || !std::filesystem::is_regular_file(Source, Code) || Code) {
+    if (Target.empty() || Core::FilePath::ToLowerExtension(Source) != L".hlsl" || !std::filesystem::is_regular_file(Source, Code) || Code) {
         if (Error.empty()) {
             Error = "Cannot read the shader import source";
         }
@@ -455,7 +455,8 @@ bool FAssetManager::ImportShader(const std::filesystem::path& Source, const std:
     }
 
     Asset::FAssetImportScope Scope{SourceFolder};
-    const auto SourceTarget{SourceFolder / Source.filename()};
+    auto SourceTarget{SourceFolder / Source.filename()};
+    SourceTarget.replace_extension(L".hlsl");
 
     if (!Code) {
         std::filesystem::copy_file(Source, SourceTarget, std::filesystem::copy_options::none, Code);

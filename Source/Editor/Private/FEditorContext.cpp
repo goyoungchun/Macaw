@@ -2712,6 +2712,8 @@ namespace Editor {
 			Pawn->SetName(Settings.mName);
 		}
 
+		Pawn->SetAutoPossessPlayer(true);
+
 		std::unique_ptr<Engine::UBoxComponent> ChassisBoxOwner{CoreUObject::NewObject<Engine::UBoxComponent>()};
 		Engine::UBoxComponent* ChassisBox{ChassisBoxOwner.get()};
 		ChassisBox->SetName("ChassisBox");

@@ -41,7 +41,7 @@ namespace Editor {
     /**
      * @brief 소유 창이 지정된 폴더 선택 대화상자를 열고 선택 경로를 반환합니다.
      */
-    std::filesystem::path Editor::FProjectDialog::ChooseDirectory(void* Owner) {
+    std::filesystem::path Editor::FProjectDialog::ChooseDirectory(void* Owner, const wchar_t* Title) {
         const HRESULT Initialized{CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)};
 
         if (FAILED(Initialized)) {
@@ -56,7 +56,7 @@ namespace Editor {
 
             Dialog->GetOptions(&Options);
             Dialog->SetOptions(Options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
-            Dialog->SetTitle(L"Choose Project Location");
+            Dialog->SetTitle(Title);
 
             if (SUCCEEDED(Dialog->Show(static_cast<HWND>(Owner)))) {
                 Microsoft::WRL::ComPtr<IShellItem> Item{};

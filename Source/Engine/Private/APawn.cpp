@@ -31,6 +31,14 @@ namespace Engine {
         return mLastMovementInput;
     }
 
+	bool APawn::ShouldAutoPossessPlayer() const {
+		return mAutoPossessPlayer;
+	}
+
+	void APawn::SetAutoPossessPlayer(bool AutoPossess) {
+		mAutoPossessPlayer = AutoPossess;
+	}
+
     void APawn::EndPlay() {
         mPendingMovementInput = {};
         mLastMovementInput = {};

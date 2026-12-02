@@ -13,6 +13,7 @@
 #include "Engine/ULevel.h"
 #include "Engine/UWorld.h"
 #include "Engine/WorldPartition/UWorldPartitionSubsystem.h"
+#include "PhysicsRuntime/FPhysicsScene.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,19 @@ namespace Engine {
 			}
 			const std::size_t Last{Text.find_last_not_of(" \t\r\n")};
 			return Text.substr(First, Last - First + 1);
+		}
+
+		// 목적지 아래에 실제 물리 바닥 충돌체가 준비됐는지 하향 스윕으로 확인
+		bool HasArrivalGroundCollision(const Engine::UWorld& World, const FVector& Destination) {
+			const PhysicsRuntime::FPhysicsScene* PhysicsScene{World.GetPhysicsScene()};
+			if (PhysicsScene == nullptr) {
+				return true;
+			}
+
+			const FVector Start{Destination.x, Destination.y, Destination.z + 40.0f};
+			const FVector Delta{0.0f, 0.0f, -140.0f};
+			PhysicsRuntime::FBodySweepHit Hit{};
+			return PhysicsScene->SweepSphere(Start, Delta, Core::FLength::FromBase(0.25f), Hit);
 		}
 	}
 
@@ -62,6 +76,10 @@ namespace Engine {
 		mPendingActor.Reset();
 		mPendingTargetVolume.Reset();
 		mPendingSourceName.clear();
+		mGraceSourceName.clear();
+		mGraceSourceRemaining = 0.0f;
+		mCellsReadyElapsed = 0.0f;
+		mArrivalSettleFrames = 0u;
 		mPendingUsedLoadingScreen = false;
 
 		if (Engine::UBoxComponent* TriggerBox{GetTriggerBox()}) {
@@ -74,6 +92,20 @@ namespace Engine {
 
 		if (mCooldownRemaining > 0.0f && std::isfinite(DeltaTime) && DeltaTime > 0.0f) {
 			mCooldownRemaining = std::max(0.0f, mCooldownRemaining - DeltaTime);
+		}
+
+		if (!mGraceSourceName.empty() && std::isfinite(DeltaTime) && DeltaTime > 0.0f) {
+			mGraceSourceRemaining = std::max(0.0f, mGraceSourceRemaining - DeltaTime);
+
+			if (mGraceSourceRemaining <= 0.0f) {
+				if (Engine::UWorld* GraceWorld{GetWorld()}) {
+					if (Engine::UWorldPartitionSubsystem* GracePartition{GraceWorld->GetSubsystem<Engine::UWorldPartitionSubsystem>()}) {
+						GracePartition->RemoveStreamingSource(mGraceSourceName);
+					}
+				}
+
+				mGraceSourceName.clear();
+			}
 		}
 
 		if (!mTeleportInProgress) {
@@ -100,10 +132,10 @@ namespace Engine {
 		Engine::UWorldPartitionSubsystem* Partition{World->GetSubsystem<Engine::UWorldPartitionSubsystem>()};
 		Uint32 ActivatedCount{};
 		Uint32 RequiredCount{};
-		bool ReadyToArrive{true};
+		bool CellsReady{true};
 
 		if (Partition != nullptr && Partition->IsPartitionActive() && Partition->QueryActivationProgressAtPosition(mPendingTransform.mLocation, ActivatedCount, RequiredCount)) {
-			ReadyToArrive = (RequiredCount == 0u || ActivatedCount >= RequiredCount);
+			CellsReady = (RequiredCount == 0u || ActivatedCount >= RequiredCount);
 
 			if (mPendingUsedLoadingScreen) {
 				if (Engine::UGameInstance* GameInstance{World->GetGameInstance()}) {
@@ -111,17 +143,41 @@ namespace Engine {
 						const float Ratio{RequiredCount > 0u ? (static_cast<float>(ActivatedCount) / static_cast<float>(RequiredCount)) : 1.0f};
 						char StatusText[128]{};
 						std::snprintf(StatusText, sizeof(StatusText), "Streaming destination cells (%u / %u)", ActivatedCount, RequiredCount);
-						Loading->SetLoadingProgress(std::clamp(Ratio, 0.05f, 0.99f), StatusText, false);
+						Loading->SetLoadingProgress(std::clamp(Ratio * 0.92f, 0.05f, 0.95f), StatusText, false);
 					}
 				}
 			}
 		}
 
+		// 셀 활성화 후 물리 바닥과 렌더 정착 프레임까지 확인
+		bool ReadyToArrive{};
+
+		if (CellsReady) {
+			if (std::isfinite(DeltaTime) && DeltaTime > 0.0f) {
+				mCellsReadyElapsed += DeltaTime;
+			}
+
+			const bool GroundReady{RequiredCount == 0u || HasArrivalGroundCollision(*World, mPendingTransform.mLocation) || mCellsReadyElapsed >= 1.5f};
+
+			if (GroundReady) {
+				if (mArrivalSettleFrames == 0u) {
+					World->SendAllEndOfFrameUpdates();
+				}
+
+				++mArrivalSettleFrames;
+				ReadyToArrive = (mArrivalSettleFrames >= 2u);
+			}
+		} else {
+			mCellsReadyElapsed = 0.0f;
+			mArrivalSettleFrames = 0u;
+		}
+
 		// 모든 목적지 셀이 활성화되거나 제한 시간을 초과하면 순간이동을 마무리
 		if (ReadyToArrive || mPendingElapsed >= 15.0f) {
-			if (!ReadyToArrive && Partition != nullptr && Partition->IsPartitionActive()) {
+			if (!CellsReady && Partition != nullptr && Partition->IsPartitionActive()) {
 				Core::FString SyncError{};
 				Partition->PrepareLocationForTeleport(mPendingTransform.mLocation, SyncError);
+				World->SendAllEndOfFrameUpdates();
 			}
 
 			CompletePendingTeleport();
@@ -417,6 +473,8 @@ namespace Engine {
 		mPendingTransform = TargetTransform;
 		mPendingElapsed = 0.0f;
 		mPendingSourceName.clear();
+		mCellsReadyElapsed = 0.0f;
+		mArrivalSettleFrames = 0u;
 		mPendingUsedLoadingScreen = false;
 
 		Engine::UWorldPartitionSubsystem* Partition{World->GetSubsystem<Engine::UWorldPartitionSubsystem>()};
@@ -427,7 +485,7 @@ namespace Engine {
 		if (NeedsStreaming && mUseLoadingScreen) {
 			const Engine::FWorldPartitionSettings& Settings{Partition->GetManifest().mSettings};
 			Engine::FStreamingSource Source{};
-			mPendingSourceName = "Teleport_" + GetName();
+			mPendingSourceName = "Teleport_" + GetGuid().ToString();
 			Source.mName = mPendingSourceName;
 			Source.mPosition = TargetTransform.mLocation;
 			Source.mActivationRange = Settings.mActivationRange;
@@ -470,12 +528,6 @@ namespace Engine {
 		Engine::AActor* TargetActor{mPendingActor.Get()};
 		Engine::ATeleportVolume* TargetVolume{mPendingTargetVolume.Get()};
 
-		if (World != nullptr && !mPendingSourceName.empty()) {
-			if (Engine::UWorldPartitionSubsystem* Partition{World->GetSubsystem<Engine::UWorldPartitionSubsystem>()}) {
-				Partition->RemoveStreamingSource(mPendingSourceName);
-			}
-		}
-
 		if (TargetActor != nullptr && !TargetActor->IsPendingDestroy()) {
 			const FTransform CurrentTransform{TargetActor->GetActorTransform()};
 			const FVector BeforeLocation{CurrentTransform.mLocation};
@@ -506,6 +558,18 @@ namespace Engine {
 				AfterLocation.x, AfterLocation.y, AfterLocation.z);
 		}
 
+		// 도착 직후 플레이어 스트리밍 소스가 갱신될 때까지 목적지 소스를 잠시 유지
+		if (!mPendingSourceName.empty()) {
+			if (!mGraceSourceName.empty() && mGraceSourceName != mPendingSourceName && World != nullptr) {
+				if (Engine::UWorldPartitionSubsystem* Partition{World->GetSubsystem<Engine::UWorldPartitionSubsystem>()}) {
+					Partition->RemoveStreamingSource(mGraceSourceName);
+				}
+			}
+
+			mGraceSourceName = mPendingSourceName;
+			mGraceSourceRemaining = 1.5f;
+		}
+
 		if (mPendingUsedLoadingScreen && World != nullptr) {
 			if (Engine::UGameInstance* GameInstance{World->GetGameInstance()}) {
 				if (Engine::ULoadingScreenSubsystem* Loading{GameInstance->GetSubsystem<Engine::ULoadingScreenSubsystem>()}) {
@@ -522,6 +586,8 @@ namespace Engine {
 
 		mTeleportInProgress = false;
 		mPendingElapsed = 0.0f;
+		mCellsReadyElapsed = 0.0f;
+		mArrivalSettleFrames = 0u;
 		mPendingActor.Reset();
 		mPendingTargetVolume.Reset();
 		mPendingSourceName.clear();
@@ -531,9 +597,15 @@ namespace Engine {
 	void ATeleportVolume::CancelPendingTeleport() {
 		Engine::UWorld* World{GetWorld()};
 
-		if (World != nullptr && !mPendingSourceName.empty()) {
+		if (World != nullptr) {
 			if (Engine::UWorldPartitionSubsystem* Partition{World->GetSubsystem<Engine::UWorldPartitionSubsystem>()}) {
-				Partition->RemoveStreamingSource(mPendingSourceName);
+				if (!mPendingSourceName.empty()) {
+					Partition->RemoveStreamingSource(mPendingSourceName);
+				}
+
+				if (!mGraceSourceName.empty()) {
+					Partition->RemoveStreamingSource(mGraceSourceName);
+				}
 			}
 		}
 
@@ -547,9 +619,13 @@ namespace Engine {
 
 		mTeleportInProgress = false;
 		mPendingElapsed = 0.0f;
+		mCellsReadyElapsed = 0.0f;
+		mArrivalSettleFrames = 0u;
 		mPendingActor.Reset();
 		mPendingTargetVolume.Reset();
 		mPendingSourceName.clear();
+		mGraceSourceName.clear();
+		mGraceSourceRemaining = 0.0f;
 		mPendingUsedLoadingScreen = false;
 	}
 

@@ -29,6 +29,8 @@
 #include "Engine/FWorldContext.h"
 #include "Engine/Landscape/ALandscape.h"
 #include "Engine/Landscape/ALandscapeStreamingProxy.h"
+#include "Engine/Navigation/ANavMeshBoundsVolume.h"
+#include "Engine/Navigation/ANavigationData.h"
 #include "Engine/ULevel.h"
 #include "Engine/UWorld.h"
 #include "Engine/UWorldSettings.h"
@@ -96,7 +98,9 @@ namespace Editor {
 			|| CoreUObject::Cast<Engine::ALandscape>(&Actor) != nullptr
 			|| CoreUObject::Cast<Engine::ALevelSequenceActor>(&Actor) != nullptr
 			|| CoreUObject::Cast<Engine::ALevelTransitionVolume>(&Actor) != nullptr
-			|| CoreUObject::Cast<Engine::ATeleportVolume>(&Actor) != nullptr) {
+			|| CoreUObject::Cast<Engine::ATeleportVolume>(&Actor) != nullptr
+			|| CoreUObject::Cast<Engine::ANavigationData>(&Actor) != nullptr
+			|| CoreUObject::Cast<Engine::ANavMeshBoundsVolume>(&Actor) != nullptr) {
 			return true;
 		}
 

@@ -27,7 +27,9 @@
 #include "Engine/UWorld.h"
 
 #include <imgui.h>
+#pragma warning(push, 0)
 #include <imgui_neo_sequencer.h>
+#pragma warning(pop)
 
 #include <algorithm>
 #include <cmath>

@@ -30,7 +30,7 @@ namespace Editor {
          * @param[in] Owner 대화상자를 소유할 창의 네이티브 핸들입니다.
          * @return 선택한 폴더 경로이며, 취소하면 빈 경로입니다.
          */
-        static std::filesystem::path ChooseDirectory(void* Owner);
+        static std::filesystem::path ChooseDirectory(void* Owner, const wchar_t* Title = L"Choose Project Location");
     };
 
 }

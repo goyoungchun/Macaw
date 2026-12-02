@@ -1,18 +1,71 @@
 #include "Engine/WorldPartition/FCellSerializer.h"
 #include "Core/FAtomicFileWriter.h"
 #include "Core/FilePath.h"
+#include "Core/GuidHash.h"
+#include "CoreUObject/Reflection/Cast.h"
 #include "CoreUObject/Reflection/NewObject.h"
 #include "Engine/AActor.h"
 #include "Engine/FWorldContext.h"
+#include "Engine/Navigation/ARecastNavMesh.h"
+#include "Engine/SceneSerializer.h"
 #include "Engine/ULevel.h"
 #include "Engine/UWorld.h"
 #include "Engine/WorldPartition/FWorldPartitionManifest.h"
 #include "Engine/WorldPartition/UWorldPartitionSubsystem.h"
 #include "Serialization/JsonArchive.h"
+#include "Serialization/MemoryArchive.h"
 
+#include <algorithm>
 #include <fstream>
+#include <span>
 
 namespace Engine {
+
+	namespace {
+		// 영속 액터 목록에서 구워진 네비메시 바이너리를 기록
+		void SavePersistentNavigation(const Core::TArray<Engine::AActor*>& Actors, Serialization::FMemoryArchive& Archive) {
+			for (Engine::AActor* Actor : Actors) {
+				Engine::ARecastNavMesh* NavMesh{CoreUObject::Cast<Engine::ARecastNavMesh>(Actor)};
+
+				if (NavMesh != nullptr && !NavMesh->IsPendingDestroy() && NavMesh->GetBakedNavMesh() != nullptr) {
+					Archive.WriteBytes(NavMesh->GetGuid().mBytes);
+					NavMesh->SerializeBakedNavMesh(Archive);
+				}
+			}
+		}
+
+		// 영속 레벨에 로드된 네비메시 액터로 바이너리를 복원
+		void LoadPersistentNavigation(const Engine::ULevel& Level, Serialization::FMemoryArchive& Archive) {
+			Core::TMap<Core::FGuid, Engine::ARecastNavMesh*, Core::FGuidHash> NavMeshes{};
+
+			for (const auto& Actor : Level.GetActors()) {
+				Engine::ARecastNavMesh* NavMesh{CoreUObject::Cast<Engine::ARecastNavMesh>(Actor.get())};
+
+				if (NavMesh != nullptr) {
+					NavMeshes.emplace(NavMesh->GetGuid(), NavMesh);
+				}
+			}
+
+			while (!Archive.HasError() && Archive.GetRemainingBytes() != 0) {
+				Core::FGuid Guid{Core::FGuid::Null()};
+				const std::span<const Uint8> GuidBytes{Archive.ReadBytes(Guid.mBytes.size())};
+
+				if (Archive.HasError()) {
+					return;
+				}
+
+				std::ranges::copy(GuidBytes, Guid.mBytes.begin());
+				Core::TMap<Core::FGuid, Engine::ARecastNavMesh*, Core::FGuidHash>::node_type Entry{NavMeshes.extract(Guid)};
+
+				if (Entry.empty()) {
+					Archive.SetError("Baked NavMesh references a missing or duplicate persistent actor");
+					return;
+				}
+
+				Entry.mapped()->SerializeBakedNavMesh(Archive);
+			}
+		}
+	}
 
 	bool FCellSerializer::SaveCell(const std::filesystem::path& FilePath, const Engine::FCellIndex& CellIndex, const Core::TArray<Engine::AActor*>& Actors, Core::FString& OutError) {
 		OutError.clear();
@@ -166,14 +219,36 @@ namespace Engine {
 			return false;
 		}
 
-		const Core::FString Payload{Archive.ToString()};
+		const Core::FString Json{Archive.ToString()};
+		const std::span<const Uint8> JsonBytes{reinterpret_cast<const Uint8*>(Json.data()), Json.size()};
+		Core::TArray<Uint8> Navigation{};
+		Serialization::FMemoryArchive NavigationArchive{Navigation};
+		SavePersistentNavigation(PersistentActors, NavigationArchive);
+
+		if (NavigationArchive.HasError()) {
+			OutError = NavigationArchive.GetError();
+
+			return false;
+		}
+
+		Core::TArray<Uint8> CombinedPayload{};
+		std::span<const Uint8> OutputBytes{JsonBytes};
+
+		if (!Navigation.empty()) {
+			if (!Engine::FSceneSerializer::BuildPayload(JsonBytes, Navigation, CombinedPayload, OutError)) {
+				return false;
+			}
+
+			OutputBytes = CombinedPayload;
+		}
+
 		Core::FAtomicFileWriter Writer{};
 
 		if (!Writer.Open(FilePath, OutError)) {
 			return false;
 		}
 
-		Writer.GetStream().write(Payload.data(), static_cast<std::streamsize>(Payload.size()));
+		Writer.GetStream().write(reinterpret_cast<const char*>(OutputBytes.data()), static_cast<std::streamsize>(OutputBytes.size()));
 
 		return Writer.Commit(OutError);
 	}
@@ -189,10 +264,18 @@ namespace Engine {
 			return nullptr;
 		}
 
-		const Core::FString Content{std::istreambuf_iterator<char>{File}, std::istreambuf_iterator<char>{}};
+		const Core::FString RawContent{std::istreambuf_iterator<char>{File}, std::istreambuf_iterator<char>{}};
+		const std::span<const Uint8> RawBytes{reinterpret_cast<const Uint8*>(RawContent.data()), RawContent.size()};
+		std::span<const Uint8> Json{};
+		std::span<const Uint8> Navigation{};
+
+		if (!Engine::FSceneSerializer::SplitPayload(RawBytes, Json, Navigation, OutError)) {
+			return nullptr;
+		}
+
 		Serialization::FJsonArchive Archive{Core::EArchiveMode::Loading};
 
-		if (!Archive.Parse(Content)) {
+		if (!Archive.Parse(Core::FString{reinterpret_cast<const char*>(Json.data()), Json.size()})) {
 			OutError = Archive.GetError();
 
 			return nullptr;
@@ -211,6 +294,17 @@ namespace Engine {
 			OutError = Archive.GetError();
 
 			return nullptr;
+		}
+
+		if (!Navigation.empty() && Context->GetWorld()->GetPersistentLevel() != nullptr) {
+			Serialization::FMemoryArchive NavigationArchive{Navigation};
+			LoadPersistentNavigation(*Context->GetWorld()->GetPersistentLevel(), NavigationArchive);
+
+			if (NavigationArchive.HasError()) {
+				OutError = NavigationArchive.GetError();
+
+				return nullptr;
+			}
 		}
 
 		return Context;

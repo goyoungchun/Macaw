@@ -155,7 +155,8 @@ namespace Engine {
 			for (const auto& Actor : World->GetPersistentLevel()->GetActors()) {
 				Engine::APawn* Candidate{CoreUObject::Cast<Engine::APawn>(Actor.get())};
 
-				if (Candidate != nullptr && !Candidate->IsPendingDestroy()) {
+				// 자동 빙의가 명시적으로 켜진 폰만 플레이어 폰으로 재사용
+				if (Candidate != nullptr && !Candidate->IsPendingDestroy() && Candidate->ShouldAutoPossessPlayer()) {
 					Pawn = Candidate;
 					break;
 				}

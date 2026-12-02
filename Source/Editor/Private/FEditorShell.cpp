@@ -178,8 +178,13 @@ void FLevelEditorToolkit::FEditorShell::DrawMenu() {
 
             ImGui::Separator();
 
-            if (ImGui::MenuItem("Import Into Level...", nullptr, false, mToolkit.mContext->GetProject() != nullptr)) {
+            const bool CanImport{mToolkit.mContext->CanEditWorld()};
+            if (ImGui::MenuItem("Import Into Level...", nullptr, false, CanImport)) {
                 mToolkit.mImports->ImportAsset();
+            }
+
+            if (ImGui::MenuItem("Import Folder...", nullptr, false, CanImport)) {
+                mToolkit.mImports->ImportAsset(true);
             }
 
             ImGui::Separator();
@@ -550,8 +555,13 @@ void FLevelEditorToolkit::FEditorShell::DrawAddMenu() {
         mToolkit.mTabs.TryInvokeTab("PlaceActors");
     }
 
-    if (ImGui::MenuItem("Import Content...", nullptr, false, mToolkit.mContext->GetProject() != nullptr)) {
+    const bool CanImport{mToolkit.mContext->CanEditWorld()};
+    if (ImGui::MenuItem("Import Content...", nullptr, false, CanImport)) {
         mToolkit.mImports->ImportAsset();
+    }
+
+    if (ImGui::MenuItem("Import Folder...", nullptr, false, CanImport)) {
+        mToolkit.mImports->ImportAsset(true);
     }
 }
 

@@ -6,6 +6,7 @@
 
 #include "Asset/FAssetFile.h"
 #include "Core/FAtomicFileWriter.h"
+#include "Core/FilePath.h"
 #include "Core/LoadingStatus.h"
 #include "Core/Types.h"
 
@@ -61,7 +62,7 @@ namespace Asset {
             std::error_code Code{};
             const Uint64 FileSize{std::filesystem::file_size(Path, Code)};
 
-            if (Code || Path.extension() != L".masset" || FileSize < HeaderSize || FileSize > ThumbnailHeaderSize + MaximumPayload + MaximumThumbnail) {
+            if (Code || Core::FilePath::ToLowerExtension(Path) != L".masset" || FileSize < HeaderSize || FileSize > ThumbnailHeaderSize + MaximumPayload + MaximumThumbnail) {
                 Error = "Cannot read asset file or invalid asset size";
 
                 return false;

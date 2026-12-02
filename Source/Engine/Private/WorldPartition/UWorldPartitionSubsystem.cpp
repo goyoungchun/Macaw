@@ -377,19 +377,29 @@ namespace Engine {
 		FVector SourcePosition{};
 		bool HasPrimaryPosition{};
 
-		if (const Engine::APlayerController* Controller{World->GetFirstPlayerController()}) {
-			if (const Engine::APawn* Pawn{Controller->GetPawn()}) {
-				SourcePosition = Pawn->GetActorLocation();
-				HasPrimaryPosition = true;
+		// 현재 활성 카메라가 비추는 대상을 최우선 스트리밍 기준으로 사용
+		if (const Engine::UCameraComponent* Camera{World->GetActiveCamera()}) {
+			if (const Engine::AActor* CameraOwner{Camera->GetOwner()}) {
+				SourcePosition = CameraOwner->GetActorLocation();
+			} else {
+				SourcePosition = Camera->GetTransform().mLocation;
+			}
+
+			HasPrimaryPosition = true;
+		}
+
+		if (!HasPrimaryPosition) {
+			if (const Engine::APlayerController* Controller{World->GetFirstPlayerController()}) {
+				if (const Engine::APawn* Pawn{Controller->GetPawn()}) {
+					SourcePosition = Pawn->GetActorLocation();
+					HasPrimaryPosition = true;
+				}
 			}
 		}
 
 		if (!HasPrimaryPosition) {
 			if (const Engine::AActor* InputTarget{World->GetInputTarget()}) {
 				SourcePosition = InputTarget->GetActorLocation();
-				HasPrimaryPosition = true;
-			} else if (const Engine::UCameraComponent* Camera{World->GetActiveCamera()}; Camera != nullptr && Camera->GetOwner() != nullptr) {
-				SourcePosition = Camera->GetOwner()->GetActorLocation();
 				HasPrimaryPosition = true;
 			}
 		}
@@ -518,17 +528,31 @@ namespace Engine {
 			return;
 		}
 
-		const bool HasPlayer{!mStreamingSources.empty()};
-		const FVector PlayerPos{HasPlayer ? mStreamingSources.front().mPosition : FVector{}};
-		const Engine::FCellIndex PlayerCell{HasPlayer ? Engine::FWorldPartitionGrid::ComputeCellIndex(PlayerPos, mSettings.mGridOrigin, mSettings.mCellSize) : Engine::FCellIndex{}};
+		// 우선순위가 가장 높은 활성 스트리밍 소스를 기준으로 로딩 순서를 결정
+		const Engine::FStreamingSource* FocusSource{};
+
+		for (const Engine::FStreamingSource& Source : mStreamingSources) {
+			if (!Source.mEnabled) {
+				continue;
+			}
+
+			if (FocusSource == nullptr || Source.mPriority > FocusSource->mPriority) {
+				FocusSource = &Source;
+			}
+		}
+
+		const bool HasFocus{FocusSource != nullptr};
+		const FVector FocusPos{HasFocus ? FocusSource->mPosition : FVector{}};
+		const Engine::FCellIndex FocusCell{HasFocus ? Engine::FWorldPartitionGrid::ComputeCellIndex(FocusPos, mSettings.mGridOrigin, mSettings.mCellSize) : Engine::FCellIndex{}};
+		const bool UsePlayerForward{HasFocus && FocusSource->mName == "Player"};
 
 		// 플레이어 셀, 활성화 대상, 진행 방향, 최단 거리 순으로 로딩 우선순위를 정렬
-		std::sort(Candidates.begin(), Candidates.end(), [HasPlayer, PlayerPos, PlayerCell, Forward = mPlayerForwardXY](const FRuntimeCell* Left, const FRuntimeCell* Right) {
-			const bool LeftPlayer{HasPlayer && Left->mDesc.mIndex == PlayerCell};
-			const bool RightPlayer{HasPlayer && Right->mDesc.mIndex == PlayerCell};
+		std::sort(Candidates.begin(), Candidates.end(), [HasFocus, FocusPos, FocusCell, UsePlayerForward, Forward = mPlayerForwardXY](const FRuntimeCell* Left, const FRuntimeCell* Right) {
+			const bool LeftFocus{HasFocus && Left->mDesc.mIndex == FocusCell};
+			const bool RightFocus{HasFocus && Right->mDesc.mIndex == FocusCell};
 
-			if (LeftPlayer != RightPlayer) {
-				return LeftPlayer;
+			if (LeftFocus != RightFocus) {
+				return LeftFocus;
 			}
 
 			const Int32 LeftRank{StateRank(Left->mDesiredState)};
@@ -538,14 +562,14 @@ namespace Engine {
 				return LeftRank > RightRank;
 			}
 
-			float LeftScore{Left->mLastDistanceSquared};
-			float RightScore{Right->mLastDistanceSquared};
+			float LeftScore{HasFocus ? Engine::FWorldPartitionGrid::ComputeDistanceSquaredXY(FocusPos, Left->mDesc.mBounds) : Left->mLastDistanceSquared};
+			float RightScore{HasFocus ? Engine::FWorldPartitionGrid::ComputeDistanceSquaredXY(FocusPos, Right->mDesc.mBounds) : Right->mLastDistanceSquared};
 
-			if (HasPlayer && (Forward.x != 0.0f || Forward.y != 0.0f)) {
+			if (UsePlayerForward && (Forward.x != 0.0f || Forward.y != 0.0f)) {
 				const FVector LeftCenter{(Left->mDesc.mBounds.mMinimum + Left->mDesc.mBounds.mMaximum) * 0.5f};
 				const FVector RightCenter{(Right->mDesc.mBounds.mMinimum + Right->mDesc.mBounds.mMaximum) * 0.5f};
-				const float LeftDot{(LeftCenter.x - PlayerPos.x) * Forward.x + (LeftCenter.y - PlayerPos.y) * Forward.y};
-				const float RightDot{(RightCenter.x - PlayerPos.x) * Forward.x + (RightCenter.y - PlayerPos.y) * Forward.y};
+				const float LeftDot{(LeftCenter.x - FocusPos.x) * Forward.x + (LeftCenter.y - FocusPos.y) * Forward.y};
+				const float RightDot{(RightCenter.x - FocusPos.x) * Forward.x + (RightCenter.y - FocusPos.y) * Forward.y};
 
 				if (LeftDot > 0.0f) {
 					LeftScore *= 0.85f;
@@ -668,6 +692,10 @@ namespace Engine {
 
 		if (AnyActivated) {
 			RebindWorldObjectReferences();
+
+			if (Engine::UWorld* World{GetWorld()}) {
+				World->SendAllEndOfFrameUpdates();
+			}
 		}
 	}
 

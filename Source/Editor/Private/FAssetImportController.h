@@ -27,6 +27,18 @@ namespace Editor {
      */
     class FAssetImportController {
 
+    private:
+        struct FImportFile {
+            std::filesystem::path mSource{};
+            std::filesystem::path mDirectory{};
+        };
+
+        struct FImportBatch {
+            std::filesystem::path mDirectory{};
+            Core::TArray<FImportFile> mFiles{};
+            Core::FString mFailures{};
+        };
+
     public:
         /**
          * @brief FAssetImportController의 초기 상태와 전달받은 의존성을 구성합니다.
@@ -61,27 +73,19 @@ namespace Editor {
         /**
          * @brief 파일 선택 대화상자를 열어 에셋 가져오기를 요청합니다.
          */
-        void ImportAsset();
+        void ImportAsset(bool Folder = false);
 
         /**
          * @brief 원본 파일과 대상 폴더를 보관하고 가져오기 옵션 표시를 요청합니다.
          * @param[in] Sources 가져올 원본 파일 경로 목록입니다.
          * @param[in] Directory 탐색 또는 에셋 생성·가져오기 대상 디렉터리입니다.
          */
-        void RequestImport(Core::TArray<std::filesystem::path> Sources, const std::filesystem::path& Directory);
+        void RequestImport(const Core::TArray<std::filesystem::path>& Sources, const std::filesystem::path& Directory);
 
         /**
          * @brief 대기 중인 가져오기 옵션을 표시하고 실행 또는 취소를 처리합니다.
          */
         void DrawImportOptions();
-
-        /**
-         * @brief 지정한 옵션으로 파일을 가져오고 결과를 완료 콜백에 전달합니다.
-         * @param[in] Sources 가져올 원본 파일 경로 목록입니다.
-         * @param[in] Directory 탐색 또는 에셋 생성·가져오기 대상 디렉터리입니다.
-         * @param[in] Option 적용할 에셋 가져오기 옵션입니다.
-         */
-        void ImportFiles(const Core::TArray<std::filesystem::path>& Sources, const std::filesystem::path& Directory, const Asset::FAssetImportOption& Option);
 
         /**
          * @brief Win32 파일 드롭의 원본 경로와 대상 폴더를 큐에 기록합니다.
@@ -100,6 +104,11 @@ namespace Editor {
          * @param[in] Bounds 왼쪽 위·오른쪽 아래 화면 좌표로 구성한 드롭 영역입니다.
          */
         void RegisterContentDropTarget(const std::filesystem::path& Directory, const FVector4& Bounds);
+
+    private:
+        void CollectImportFiles(FImportBatch& Batch, const std::filesystem::path& Source);
+        void AddImportFailure(FImportBatch& Batch, const std::filesystem::path& Source, const Core::FString& Error);
+        void ImportFiles(FImportBatch Batch, const Asset::FAssetImportOption& Option);
 
     private:
         /**
@@ -132,15 +141,7 @@ namespace Editor {
          */
         Core::TArray<std::filesystem::path> mDropDirectories{};
 
-        /**
-         * @brief 가져오기 옵션 확인 대기 중인 원본 경로입니다.
-         */
-        Core::TArray<Core::TArray<std::filesystem::path>> mPendingImports{};
-
-        /**
-         * @brief 가져오기 옵션 확인 대기 파일에 대응하는 대상 폴더입니다.
-         */
-        Core::TArray<std::filesystem::path> mPendingImportDirectories{};
+        Core::TArray<FImportBatch> mPendingImports{};
 
         /**
          * @brief 가져오기 옵션 창에서 편집하는 설정입니다.

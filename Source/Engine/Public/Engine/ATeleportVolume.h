@@ -122,6 +122,10 @@ namespace Engine {
 		CoreUObject::TObjectRef<Engine::ATeleportVolume> mPendingTargetVolume{};
 		FTransform mPendingTransform{};
 		Core::FString mPendingSourceName{};
+		Core::FString mGraceSourceName{};
+		float mGraceSourceRemaining{};
+		float mCellsReadyElapsed{};
+		Uint32 mArrivalSettleFrames{};
 		bool mPendingUsedLoadingScreen{};
 	};
 

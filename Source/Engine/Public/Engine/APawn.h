@@ -30,9 +30,18 @@ namespace Engine {
         /** @brief 대기 입력을 반환하고 마지막 입력으로 저장한 뒤 대기 입력을 비웁니다. */
         FVector ConsumeMovementInputVector();
 
+		// 플레이어 시작 시 이 폰을 자동으로 빙의할지 반환
+		bool ShouldAutoPossessPlayer() const;
+
+		// 플레이어 시작 시 자동 빙의 여부를 설정
+		void SetAutoPossessPlayer(bool AutoPossess);
+
         void EndPlay() override;
 
     private:
+		UPROPERTY(Edit, Serialize, Category = "Pawn", Getter = ShouldAutoPossessPlayer, Setter = SetAutoPossessPlayer)
+		bool mAutoPossessPlayer{};
+
         FVector mPendingMovementInput{};
         FVector mLastMovementInput{};
     };
