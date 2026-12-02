@@ -1,23 +1,14 @@
 local Settings = {
     ForwardSpeed = 7.5,
     ReverseSpeed = 2.8,
-    Acceleration = 6.5,
-    CoastDeceleration = 5.0,
-    BrakeDeceleration = 19.0,
-    TurnSpeed = 1.8,
-    SteeringAngle = math.rad(14),
-    SteeringResponse = 14,
-    LeanAngle = math.rad(10),
-    LeanFullSpeed = 5,
-    LeanResponse = 8,
-    Gravity = 18.0,
-    WheelRadius = 0.2716465,
+    SteeringInputScale = 0.70,
+    ResetBelowZ = -300,
     ExhaustMinSpeed = 0.08,
     ExhaustInterval = 0.18,
     ExhaustPlayTime = 2,
     ExhaustPauseTime = 2,
     CameraDistance = 5.25,
-    CameraHeight = 0.22,
+    CameraHeight = 0.66,
     CameraClearance = 0.18,
     CameraLag = 9,
     LookSensitivity = 0.003,
@@ -49,21 +40,6 @@ end
 local function Find(Name)
     local Result = assert(World.FindActor(Name), "Missing scene actor: " .. Name)
     return Result
-end
-
-local function SetWheelRotation(Wheel, Rotation)
-    local Pose = Wheel:GetActorTransform()
-    Pose.Rotation = Rotation:Normalized()
-    Wheel:SetActorTransform(Pose)
-end
-
-local function UpdateMotorcyclePose(Heading)
-    -- Bank the visual assembly around the ground-level pivot. The collision body stays upright.
-    local Bike = (Heading * Quat.new(Forward, State.Lean)):Normalized()
-    State.LeanPivot:SetComponentRotation(Bike)
-    local Roll = Quat.new(Right, State.WheelAngle)
-    SetWheelRotation(State.FrontWheel, Bike * Quat.new(Up, State.Steering * Settings.SteeringAngle) * Roll)
-    SetWheelRotation(State.RearWheel, Bike * Roll)
 end
 
 local function UpdateExhaust(TravelSpeed, DirectionHeld, DeltaTime)
@@ -99,65 +75,34 @@ local function UpdateExhaust(TravelSpeed, DirectionHeld, DeltaTime)
 end
 
 local function Reset()
-    Actor:SetActorTransform(State.Spawn)
-    State.Speed = 0
-    State.FallSpeed = 0
-    State.Heading = math.rad(State.Spawn:GetRotator().Yaw)
-    State.Steering = 0
-    State.Lean = 0
-    State.WheelAngle = 0
+    assert(Actor:SetActorTransform(State.Spawn))
+    assert(State.Movement:ResetDrive(), "The PhysX 2W motorcycle is not registered")
+    State.Movement:SetDriveInput(0, 1, 0)
     State.Orbit = Settings.InitialOrbit
     State.Pitch = Settings.InitialPitch
-    State.CameraYaw = State.Heading + State.Orbit
+    State.CameraYaw = math.rad(State.Spawn:GetRotator().Yaw) + State.Orbit
     State.ArmLength = Settings.CameraDistance
     UpdateExhaust(0, false, 0)
-    UpdateMotorcyclePose(Quat.new(Up, State.Heading))
 end
 
-local function UpdateDriving(Step)
+local function UpdateDriving()
     local Throttle, ThrottleHeld = InputAxis(Key.W, Key.S, Key.Up, Key.Down)
     local Steering, SteeringHeld = InputAxis(Key.D, Key.A, Key.Right, Key.Left)
-    local Brake = Input.IsDown(Key.Space)
-    local Target = Brake and 0 or Throttle * (Throttle < 0 and Settings.ReverseSpeed or Settings.ForwardSpeed)
-    local Rate = Brake and Settings.BrakeDeceleration or (Throttle == 0 and Settings.CoastDeceleration or Settings.Acceleration)
-    State.Speed = State.Speed + Clamp(Target - State.Speed, -Rate * Step, Rate * Step)
-    State.Steering = State.Steering + (Steering - State.Steering) * (1 - math.exp(-Settings.SteeringResponse * Step))
-
-    local Turn = State.Steering * Settings.TurnSpeed * Clamp(State.Speed / 2, -1, 1) * Step
-    if Turn ~= 0 then
-        State.Heading = WrapAngle(State.Heading + Turn)
-        local Pose = Actor:GetActorTransform()
-        Pose.Rotation = Quat.new(Up, State.Heading)
-        Actor:SetActorTransform(Pose)
+    local _, Speed = State.Movement:GetDriveState()
+    local Brake = 0
+    if Input.IsDown(Key.Space) then
+        Throttle, Brake = 0, 1
+    elseif Throttle == 0 then
+        Brake = math.abs(Speed) < 0.2 and 0.35 or 0.08
+    else
+        local Limit = Throttle < 0 and Settings.ReverseSpeed or Settings.ForwardSpeed
+        -- Taper the pedal near the speed limit and let PhysX apply the forces.
+        local SpeedInGear = Speed * Throttle
+        Throttle = Throttle * Clamp(Limit - SpeedInGear, 0, 1)
+        Brake = Clamp(SpeedInGear - Limit, 0, 0.3)
     end
-
-    local Heading = Quat.new(Up, State.Heading)
-    local Direction = Heading:RotateVector(Forward)
-    local Start = Actor:GetActorLocation()
-    if State.Speed ~= 0 then
-        local _, Hit = Actor:AddActorWorldOffset(Direction * (State.Speed * Step), true)
-        if Hit.BlockingHit then State.Speed = 0 end
-    end
-
-    State.FallSpeed = State.FallSpeed - Settings.Gravity * Step
-    local _, Floor = Actor:AddActorWorldOffset(Up * (State.FallSpeed * Step), true)
-    if Floor.BlockingHit then State.FallSpeed = 0 end
-
-    local End = Actor:GetActorLocation()
-    if End.z < -4 then
-        Reset()
-        return 0, false
-    end
-
-    -- Use the distance accepted by the collision sweep, including reverse.
-    local Distance = (End.x - Start.x) * Direction.x + (End.y - Start.y) * Direction.y
-    State.WheelAngle = WrapAngle(State.WheelAngle + Distance / Settings.WheelRadius)
-    local TravelSpeed = math.abs(Distance) / Step
-    local TravelWeight = Clamp(TravelSpeed / Settings.LeanFullSpeed, 0, 1)
-    local TargetLean = -State.Steering * Settings.LeanAngle * TravelWeight
-    State.Lean = State.Lean + (TargetLean - State.Lean) * (1 - math.exp(-Settings.LeanResponse * Step))
-    UpdateMotorcyclePose(Heading)
-    return State.Speed ~= 0 and TravelSpeed or 0, ThrottleHeld or SteeringHeld
+    State.Movement:SetDriveInput(Throttle, Brake, Steering * Settings.SteeringInputScale)
+    return math.abs(Speed), ThrottleHeld or SteeringHeld
 end
 
 local function UpdateSpringArm(Step)
@@ -165,7 +110,8 @@ local function UpdateSpringArm(Step)
     State.Orbit = WrapAngle(State.Orbit + MouseX * Settings.LookSensitivity)
     State.Pitch = Clamp(State.Pitch - MouseY * Settings.LookSensitivity, -1.08, -0.08)
     local Follow = 1 - math.exp(-Settings.CameraLag * Step)
-    State.CameraYaw = WrapAngle(State.CameraYaw + WrapAngle(State.Heading + State.Orbit - State.CameraYaw) * Follow)
+    local Heading = math.rad(Actor:GetActorTransform():GetRotator().Yaw)
+    State.CameraYaw = WrapAngle(State.CameraYaw + WrapAngle(Heading + State.Orbit - State.CameraYaw) * Follow)
 
     local Rotation = (Quat.new(Up, State.CameraYaw) * Quat.new(Right, -State.Pitch)):Normalized()
     local Target = Actor:GetActorLocation() + Up * Settings.CameraHeight
@@ -189,9 +135,7 @@ end
 
 function BeginPlay()
     State.Spawn = Actor:GetActorTransform()
-    State.LeanPivot = assert(Actor:GetComponentByName("Motorcycle Lean Pivot"), "Missing motorcycle lean pivot")
-    State.FrontWheel = Find("Inzikawa Front Wheel")
-    State.RearWheel = Find("Inzikawa Rear Wheel")
+    State.Movement = assert(Actor:GetComponentByClass("UVehicleMovementComponent2W"), "Missing Vehicle2W")
     State.SpringArm = Find("Inzikawa Spring Arm")
     State.Camera = Find("Inzikawa Follow Camera")
     State.Exhausts = {}
@@ -204,16 +148,17 @@ function BeginPlay()
     State.ExhaustTime = Settings.ExhaustInterval
     State.ExhaustClip = 1
     assert(World.SetActiveCamera(State.Camera))
+    assert(Script:SetTickGroup(TickGroup.PostPhysics))
     Reset()
     UpdateSpringArm(0)
 end
 
 function Tick(DeltaTime)
     local Step = Clamp(DeltaTime, 0, 0.05)
-    if Input.WasPressed(Key.R) then
+    if Input.WasPressed(Key.R) or Actor:GetActorLocation().z < Settings.ResetBelowZ then
         Reset()
     elseif Step > 0 then
-        local TravelSpeed, DirectionHeld = UpdateDriving(Step)
+        local TravelSpeed, DirectionHeld = UpdateDriving()
         UpdateExhaust(TravelSpeed, DirectionHeld, DeltaTime)
     end
     UpdateSpringArm(Step)
