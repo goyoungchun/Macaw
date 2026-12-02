@@ -15,6 +15,7 @@
 #include "Engine/Component/UActorComponent.h"
 #include "Engine/Component/UBillboardTextComponent.h"
 #include "Engine/Component/UCameraComponent.h"
+#include "Engine/Component/UParticleSystemComponent.h"
 #include "Engine/Component/UPathFollowingComponent.h"
 #include "Engine/Component/UPrimitiveComponent.h"
 #include "Engine/Component/UProjectileMovementComponent.h"
@@ -23,6 +24,7 @@
 #include "Engine/Component/UStaticMeshComponent.h"
 #include "Engine/Component/UVehicleMovementComponent.h"
 #include "Engine/FWorldHit.h"
+#include "Engine/Particles/UParticleSystem.h"
 #include "Engine/UWorld.h"
 #include "PhysicsRuntime/FPhysicsRuntime.h"
 #include "PhysicsRuntime/FVehicleManager.h"
@@ -472,6 +474,28 @@ void FLuaRuntime::RegisterBindings(sol::state_view Lua) {
         Primitive->SetHiddenInGame(Hidden);
         return true;
     };
+    Component["SetParticleEmissionEnabled"] = [](const FLuaComponentRef& Ref, bool Enabled) {
+        auto* Particles{CoreUObject::Cast<Engine::UParticleSystemComponent>(&Ref.Resolve())};
+        if (Particles == nullptr) {
+            return false;
+        }
+        if (Enabled) {
+            Particles->ActivateSystem(false);
+        } else {
+            Particles->DeactivateSystem();
+        }
+        return true;
+    };
+    Component["SetParticleLODLevel"] = [](const FLuaComponentRef& Ref, Int32 Level) {
+        auto* Particles{CoreUObject::Cast<Engine::UParticleSystemComponent>(&Ref.Resolve())};
+        const auto* Template{Particles != nullptr ? Particles->GetTemplate() : nullptr};
+        if (Template == nullptr || Template->GetLODMethod() != Engine::EParticleSystemLODMethod::DirectSet ||
+            Level < 0 || static_cast<Index_t>(Level) >= Template->GetNumLODs()) {
+            return false;
+        }
+        Particles->SetLODLevel(Level);
+        return true;
+    };
     Component["SetComponentRotation"] = [](const FLuaComponentRef& Ref, const FQuat& Rotation) {
         auto* Scene{CoreUObject::Cast<Engine::USceneComponent>(&Ref.Resolve())};
         if (Scene == nullptr) {
@@ -674,7 +698,16 @@ void FLuaRuntime::RegisterBindings(sol::state_view Lua) {
 		return GameInstance != nullptr && GameInstance->SetSessionValue(Key, Value);
 	};
 
-    Lua.new_enum<Core::EKey>("Key", {{"W", Core::EKey::W}, {"A", Core::EKey::A}, {"S", Core::EKey::S}, {"D", Core::EKey::D}, {"C", Core::EKey::C}, {"V", Core::EKey::V}, {"F", Core::EKey::F}, {"Q", Core::EKey::Q}, {"R", Core::EKey::R}, {"E", Core::EKey::E}, {"X", Core::EKey::X}, {"K", Core::EKey::K}, {"H", Core::EKey::H}, {"Z", Core::EKey::Z}, {"Space", Core::EKey::Space}, {"Backspace", Core::EKey::Backspace}, {"Delete", Core::EKey::Delete}, {"Shift", Core::EKey::Shift}, {"LeftShift", Core::EKey::LeftShift}, {"RightShift", Core::EKey::RightShift}, {"MouseLeft", Core::EKey::MouseLeft}, {"MouseRight", Core::EKey::MouseRight}});
+    Lua.new_enum<Core::EKey>("Key", {
+        {"W", Core::EKey::W}, {"A", Core::EKey::A}, {"S", Core::EKey::S}, {"D", Core::EKey::D},
+        {"Up", Core::EKey::Up}, {"Left", Core::EKey::Left}, {"Down", Core::EKey::Down}, {"Right", Core::EKey::Right},
+        {"C", Core::EKey::C}, {"V", Core::EKey::V}, {"F", Core::EKey::F}, {"Q", Core::EKey::Q},
+        {"R", Core::EKey::R}, {"E", Core::EKey::E}, {"X", Core::EKey::X}, {"K", Core::EKey::K},
+        {"H", Core::EKey::H}, {"Z", Core::EKey::Z}, {"Space", Core::EKey::Space},
+        {"Backspace", Core::EKey::Backspace}, {"Delete", Core::EKey::Delete}, {"Shift", Core::EKey::Shift},
+        {"LeftShift", Core::EKey::LeftShift}, {"RightShift", Core::EKey::RightShift},
+        {"MouseLeft", Core::EKey::MouseLeft}, {"MouseRight", Core::EKey::MouseRight}
+    });
 
     auto Input{Lua.create_named_table("Input")};
     Input["IsDown"] = [this](Core::EKey Key) {

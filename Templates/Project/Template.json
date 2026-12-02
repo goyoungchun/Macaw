@@ -1,5 +1,5 @@
 {
   "Id": "Default",
   "Name": "Default",
-  "Description": "A starter scene with a cube and a camera, plus an optional Inzikawa motorcycle practice scene."
+  "Description": "A minimal scene with a cube and a camera. Start with an empty Content workspace."
 }

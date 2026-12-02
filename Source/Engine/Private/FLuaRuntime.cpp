@@ -1,14 +1,34 @@
 #include "FLuaRuntime.h"
 
+#include "Asset/FAssetManager.h"
 #include "Core/Base/ErrorHandler.h"
 #include "Core/FilePath.h"
 #include "Engine/AActor.h"
 #include "Engine/Component/ULuaScriptComponent.h"
+#include "Engine/UWorld.h"
 
+#include <Windows.h>
+#include <mmsystem.h>
 #include <utility>
+
+#pragma comment(lib, "winmm.lib")
 
 using namespace Engine;
 using namespace Script;
+
+namespace {
+
+    // PlaySound supplies one asynchronous waveform channel per process.
+    const FLuaScriptInstance* WaveOwner{};
+
+    void StopWave(const FLuaScriptInstance& Instance) {
+        if (WaveOwner == &Instance) {
+            PlaySoundW(nullptr, nullptr, 0);
+            WaveOwner = nullptr;
+        }
+    }
+
+}
 
 FLuaRuntime::FLuaRuntime(Engine::UWorld& World)
     : mWorld{World} {
@@ -18,6 +38,7 @@ FLuaRuntime::FLuaRuntime(Engine::UWorld& World)
 FLuaRuntime::~FLuaRuntime() {
     for (auto& Entry : mInstances) {
         auto& Instance{Entry.second};
+        StopWave(Instance);
         if (auto* Component{Instance.mComponent.Get()}; Component != nullptr && Component->mRuntimeInstance == &Instance) {
             Component->mRuntimeInstance = nullptr;
         }
@@ -63,6 +84,9 @@ Engine::FLuaScriptInstance* FLuaRuntime::Start(Engine::ULuaScriptComponent& Comp
         Value.mExecution = std::move(Execution);
         Value.mRunning = true;
         Value.mRunning = Value.mExecution.Invoke(ELuaCallback::BeginPlay);
+        if (!Value.mRunning) {
+            StopWave(Value);
+        }
     }
     return &Value;
 }
@@ -88,16 +112,21 @@ void FLuaRuntime::Tick(Engine::FLuaScriptInstance& Instance, float DeltaTime) {
             break;
         }
         if (!Instance.mRunning) {
+            StopWave(Instance);
             return;
         }
     }
 
     Instance.mRunning = Execution.Invoke(ELuaCallback::Tick, DeltaTime) && Execution.AdvanceTasks(DeltaTime);
+    if (!Instance.mRunning) {
+        StopWave(Instance);
+    }
 }
 
 void FLuaRuntime::Stop(Engine::ULuaScriptComponent& Component, Engine::FLuaScriptInstance& Instance) {
     Instance.DisconnectCollision();
     Instance.mExecution.Invoke(ELuaCallback::EndPlay);
+    StopWave(Instance);
 
     const auto Source{mSources.find(Instance.mPath)};
     if (--Source->second.mUsers == 0) {
@@ -130,10 +159,36 @@ sol::protected_function FLuaRuntime::LoadChunk(const std::filesystem::path& Path
 }
 
 bool FLuaRuntime::CreateExecution(const Engine::FLuaScriptInstance& Instance, const sol::protected_function& Chunk, FLuaExecution& Execution) {
-    const auto BindActor{[&Instance](sol::environment& Environment) {
+    const auto BindActor{[this, &Instance](sol::environment& Environment) {
         Environment["Actor"] = FActorRef{Instance.mOwner};
         // 스크립트를 실행하는 컴포넌트 자신입니다. Tick 그룹 변경 등에 사용합니다.
         Environment["Script"] = FLuaComponentRef{Instance.mComponent.Get()};
+
+        auto Audio{sol::state_view{Environment.lua_state()}.create_table()};
+        Audio["PlayWave"] = [this, &Instance](const Core::FString& Path) {
+            const auto* Assets{mWorld.GetAssets()};
+            if (Assets == nullptr || !Instance.mRunning || Path.find('\0') != Core::FString::npos) {
+                return false;
+            }
+
+            Core::FString Error{};
+            const auto Relative{Core::FilePath::FromUtf8(Path)};
+            if (Relative.has_root_path() || _wcsicmp(Relative.extension().c_str(), L".wav") != 0) {
+                return false;
+            }
+            const auto File{Assets->ResolvePath(Relative, Error)};
+            std::error_code Code{};
+            if (!std::filesystem::is_regular_file(File, Code)) {
+                return false;
+            }
+            if (!PlaySoundW(File.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT)) {
+                return false;
+            }
+            WaveOwner = &Instance;
+            return true;
+        };
+        Audio["Stop"] = [&Instance]() { StopWave(Instance); };
+        Environment["Audio"] = Audio;
     }};
     const auto ReportError{[&Instance](const char* Stage, std::string_view Message) {
         Report(Instance.mPath, Instance.mOwner.Get(), Stage, Message);
@@ -167,9 +222,13 @@ void FLuaRuntime::Reload(const std::filesystem::path& Path, FSource& Source) {
         auto& Instance{*Target};
         auto& Execution{Instance.mExecution};
         Execution.Invoke(ELuaCallback::EndPlay);
+        StopWave(Instance);
         Execution = std::move(Replacement);
         Instance.mRunning = true;
         Instance.mRunning = Execution.Invoke(ELuaCallback::BeginPlay);
+        if (!Instance.mRunning) {
+            StopWave(Instance);
+        }
     }
 }
 
