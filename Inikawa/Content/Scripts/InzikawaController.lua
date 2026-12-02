@@ -28,15 +28,46 @@ local RideVoices = {
     { File = "SoMuchFun.wav", Duration = 1.502 },
     { File = "HavingFun.wav", Duration = 1.606 },
 }
-local Dialogue = {
-    { Caption = "인직카와 : 어머니 상동 호수공원 어디로 가요?", File = "AskDirections.wav", Duration = 1.661, Speaker = "Rider" },
-    { Caption = "어머니 : 일로 쭉 가시다가 계속 직진 하시다가 한번, 한번더 여쭤보세요", File = "GoStraight.wav", Duration = 3.656, Speaker = "MotherMesh" },
-    { Caption = "인직카와 : 이쪽방향이라고", File = "ThisWay.wav", Duration = 0.897, Speaker = "Rider" },
-    { Caption = "인직카와 : 오케이 감사드리고", File = "Thanks.wav", Duration = 1.073, Speaker = "Rider" },
-}
-local Followup = {
-    { Caption = "어머니 : 너 망한거야~", File = "YouAreDoomed.wav", Duration = 1.419, Speaker = "MotherMesh" },
-    { Caption = "인직카와 : 왜 망했어 왜?", File = "WhyAmIDoomed.wav", Duration = 0.728, Speaker = "Rider" },
+local Conversations = {
+    {
+        ActorName = "Korean Azuma",
+        Lines = {
+            { Caption = "인직카와 : 어머니 상동 호수공원 어디로 가요?", File = "AskDirections.wav", Duration = 1.661 },
+            { Caption = "어머니 : 일로 쭉 가시다가 계속 직진 하시다가 한번, 한번더 여쭤보세요", File = "GoStraight.wav", Duration = 3.656, NPCSpeaking = true },
+            { Caption = "인직카와 : 이쪽방향이라고", File = "ThisWay.wav", Duration = 0.897 },
+            { Caption = "인직카와 : 오케이 감사드리고", File = "Thanks.wav", Duration = 1.073 },
+        },
+        Followup = {
+            { Caption = "어머니 : 너 망한거야~", File = "YouAreDoomed.wav", Duration = 1.419, NPCSpeaking = true },
+            { Caption = "인직카와 : 왜 망했어 왜?", File = "WhyAmIDoomed.wav", Duration = 0.728 },
+        },
+    },
+    {
+        ActorName = "Student",
+        Lines = {
+            { Caption = "인직카와 : 그 혹시 상동호수공원 어디로 가시는지 아시나요?", File = "StudentAskDirections.wav", Duration = 2.762 },
+            { Caption = "미모의 고3 학생 : 일단 쭉 가시고 다음에 또 물어보시면 ...", File = "StudentGoStraight.wav", Duration = 2.631, NPCSpeaking = true },
+            { Caption = "인직카와 : 아 그래요 왜 이렇게 미인이세요?", File = "StudentCompliment.wav", Duration = 2.005 },
+            { Caption = "인직카와 : 몇학년이에요?", File = "StudentAskGrade.wav", Duration = 0.805 },
+            { Caption = "미모의 고3 학생 : 고3이요.", Duration = 0.9, NPCSpeaking = true },
+            { Caption = "인직카와 : 고3 이에요? 공부열심히하세요~", File = "StudentStudyHard.wav", Duration = 1.288 },
+        },
+        Followup = {
+            { Caption = "인직카와 : 서울대가세요~", File = "StudentSeoulUniversity.wav", Duration = 0.740 },
+        },
+    },
+    {
+        ActorName = "Gambbaki",
+        Lines = {
+            { Caption = "감빡이 : 저 진짜 감빡이에요.", File = "FanIntroduction.wav", Duration = 0.805, NPCSpeaking = true },
+            { Caption = "인직카와 : 감빡이라고?", File = "FanSurprise.wav", Duration = 0.630 },
+            { Caption = "인직카와 : 어제 방송 뭐했어", File = "FanAskStream.wav", Duration = 0.834 },
+            { Caption = "감빡이 : ...", Duration = 0.9, NPCSpeaking = true },
+            { Caption = "인직카와 : 또 안보지 이러니까 고정시청자 500따리 아니야", File = "FanViewers.wav", Duration = 2.625 },
+            { Caption = "인직카와 : 형이 상동호수공원 가야하는데 길 좀 알려주라", File = "FanAskDirections.wav", Duration = 2.775 },
+            { Caption = "감빡이 : 그냥 직진하면 되요.", File = "FanGoStraight.wav", Duration = 0.973, NPCSpeaking = true },
+        },
+    },
 }
 local RestScale = Vector.new(1, 1, 1)
 local Forward = Vector.new(1, 0, 0)
@@ -75,7 +106,7 @@ local function UpdateExhaust(TravelSpeed, DirectionHeld, DeltaTime)
     -- Let an active clip finish even when the rider releases the controls.
     State.ExhaustTime = State.ExhaustTime + DeltaTime
     State.ExhaustGap = math.max(0, State.ExhaustGap - DeltaTime)
-    if State.FollowupLine or not Moving or not DirectionHeld then
+    if State.Followup or not Moving or not DirectionHeld then
         State.ExhaustBurstTime = nil
         return
     end
@@ -160,17 +191,27 @@ local function UpdateSpringArm(Step)
     State.Camera:SetActorLocation(Target + Back * State.ArmLength)
 end
 
-local function IsNearMother()
-    if not State.Mother:IsValid() then return false end
-    local Offset = State.Mother:GetActorLocation() - Actor:GetActorLocation()
-    return math.abs(Offset.z) <= Settings.InteractionHeight and
-        Offset.x * Offset.x + Offset.y * Offset.y <= Settings.InteractionDistance ^ 2
+local function FindNearbyNPC()
+    local Position = Actor:GetActorLocation()
+    local Closest, ClosestDistance = nil, Settings.InteractionDistance ^ 2
+    for _, NPC in ipairs(State.NPCs) do
+        if NPC.Actor:IsValid() then
+            local Offset = NPC.Actor:GetActorLocation() - Position
+            local Distance = Offset.x * Offset.x + Offset.y * Offset.y
+            if math.abs(Offset.z) <= Settings.InteractionHeight and Distance <= ClosestDistance then
+                Closest, ClosestDistance = NPC, Distance
+            end
+        end
+    end
+    return Closest
 end
 
-local function ShowPrompt(Visible)
-    if State.PromptShown == Visible or not State.Mother:IsValid() then return end
-    State.PromptShown = Visible
-    State.Prompt:SetText(Visible and "[F] 대화" or "")
+local function ShowPrompt(NPC)
+    local Previous = State.PromptNPC
+    if Previous == NPC then return end
+    if Previous and Previous.Prompt:IsValid() then Previous.Prompt:SetText("") end
+    State.PromptNPC = NPC
+    if NPC then NPC.Prompt:SetText("[F] 대화") end
 end
 
 local function FaceCenter(Mesh)
@@ -181,8 +222,8 @@ end
 
 local function UpdateDialogueCamera()
     local Rider = Actor:GetActorLocation() + State.RiderFaceOffset
-    local Mother = State.Mother:GetActorLocation() + State.MotherFaceOffset
-    local Between = Mother - Rider
+    local Partner = State.TalkingTo.Actor:GetActorLocation() + State.NPCFaceOffset
+    local Between = Partner - Rider
     local Flat = Vector.new(Between.x, Between.y, 0)
     local Gap = Flat:Length()
     local Heading = Actor:GetActorTransform().Rotation:RotateVector(Forward)
@@ -207,11 +248,15 @@ local function RestoreSpeaker()
     State.Speech = nil
 end
 
-local function PlaySpeech(Line)
+local function PlaySpeech(Line, NPC)
     RestoreSpeaker()
-    if Audio and Audio.PlayWave(VoicePath .. Line.File) then
-        State.Speech = { Mesh = State[Line.Speaker], Elapsed = 0, Duration = Line.Duration }
+    if Line.File then
+        if not Audio or not Audio.PlayWave(VoicePath .. Line.File) then return end
+    elseif Audio then
+        Audio.Stop()
     end
+    local Mesh = Line.NPCSpeaking and NPC.Mesh or State.Rider
+    State.Speech = { Mesh = Mesh, Elapsed = 0, Duration = Line.Duration }
 end
 
 local function UpdateSpeech(DeltaTime)
@@ -231,23 +276,24 @@ local function UpdateSpeech(DeltaTime)
 end
 
 local function ClearFollowup()
-    State.FollowupLine = nil
+    State.Followup = nil
     State.ChaseCaption:SetText("")
     State.ChaseCaptionShadow:SetText("")
 end
 
-local function ShowFollowup(Index)
-    local Line = Followup[Index]
-    State.FollowupLine = Index
+local function ShowFollowup(NPC, Index)
+    local Line = NPC.Conversation.Followup[Index]
+    State.Followup = { NPC = NPC, Index = Index }
     State.ChaseCaption:SetText(Line.Caption)
     State.ChaseCaptionShadow:SetText(Line.Caption)
-    PlaySpeech(Line)
+    PlaySpeech(Line, NPC)
 end
 
 local function UpdateFollowup()
-    if not State.FollowupLine or State.Speech then return end
-    if State.FollowupLine < #Followup then
-        ShowFollowup(State.FollowupLine + 1)
+    local Followup = State.Followup
+    if not Followup or State.Speech then return end
+    if Followup.Index < #Followup.NPC.Conversation.Followup then
+        ShowFollowup(Followup.NPC, Followup.Index + 1)
     else
         ClearFollowup()
     end
@@ -255,23 +301,26 @@ end
 
 local function ShowDialogueLine(Index)
     State.DialogueLine = Index
-    local Line = Dialogue[Index]
+    local NPC = State.TalkingTo
+    local Lines = NPC.Conversation.Lines
+    local Line = Lines[Index]
     State.Caption:SetText(Line.Caption)
     State.CaptionShadow:SetText(Line.Caption)
-    State.DialogueHint:SetText(Index < #Dialogue and "[Space] 다음" or "[Space] 대화 끝내기")
-    PlaySpeech(Line)
+    State.DialogueHint:SetText(Index < #Lines and "[Space] 다음" or "[Space] 대화 끝내기")
+    PlaySpeech(Line, NPC)
 end
 
-local function StartDialogue()
-    ShowPrompt(false)
+local function StartDialogue(NPC)
+    ShowPrompt(nil)
     ClearFollowup()
     RestoreSpeaker()
     State.Movement:SetDriveInput(0, 1, 0)
     State.ExhaustGap = 0
     UpdateExhaust(0, false, 0)
     if Audio then Audio.Stop() end
+    State.TalkingTo = NPC
     State.RiderFaceOffset = FaceCenter(State.Rider) - Actor:GetActorLocation()
-    State.MotherFaceOffset = FaceCenter(State.MotherMesh) - State.Mother:GetActorLocation()
+    State.NPCFaceOffset = FaceCenter(NPC.Mesh) - NPC.Actor:GetActorLocation()
     UpdateDialogueCamera()
     assert(World.SetActiveCamera(State.DialogueCamera))
     ShowDialogueLine(1)
@@ -279,6 +328,7 @@ end
 
 local function EndDialogue()
     State.DialogueLine = nil
+    State.TalkingTo = nil
     State.Caption:SetText("")
     State.CaptionShadow:SetText("")
     State.DialogueHint:SetText("")
@@ -292,10 +342,19 @@ function BeginPlay()
     State.Movement = assert(Actor:GetComponentByClass("UVehicleMovementComponent2W"), "Missing Vehicle2W")
     State.SpringArm = Find("Inzikawa Spring Arm")
     State.Camera = Find("Inzikawa Follow Camera")
-    State.Mother = Find("Korean Azuma")
     State.Rider = assert(Actor:GetComponentByName("Inzikawa_Rider"))
-    State.MotherMesh = assert(State.Mother:GetComponentByClass("UStaticMeshComponent"))
-    State.Prompt = assert(State.Mother:GetComponentByName("Talk Prompt"))
+    State.NPCs = {}
+    for _, Conversation in ipairs(Conversations) do
+        local NPC = World.FindActor(Conversation.ActorName)
+        if NPC then
+            table.insert(State.NPCs, {
+                Actor = NPC,
+                Mesh = assert(NPC:GetComponentByClass("UStaticMeshComponent")),
+                Prompt = assert(NPC:GetComponentByName("Talk Prompt")),
+                Conversation = Conversation,
+            })
+        end
+    end
     State.DialogueCamera = Find("Inzikawa Dialogue Camera")
     State.Caption = assert(State.DialogueCamera:GetComponentByName("Dialogue Caption"))
     State.CaptionShadow = assert(State.DialogueCamera:GetComponentByName("Dialogue Caption Shadow"))
@@ -326,15 +385,16 @@ function Tick(DeltaTime)
         if State.DialogueLine then EndDialogue() end
         Reset()
     elseif State.DialogueLine then
+        local NPC = State.TalkingTo
         State.Movement:SetDriveInput(0, 1, 0)
-        if not State.Mother:IsValid() then
+        if not NPC.Actor:IsValid() then
             EndDialogue()
         elseif Input.WasPressed(Key.Space) then
-            if State.DialogueLine < #Dialogue then
+            if State.DialogueLine < #NPC.Conversation.Lines then
                 ShowDialogueLine(State.DialogueLine + 1)
             else
                 EndDialogue()
-                ShowFollowup(1)
+                if NPC.Conversation.Followup then ShowFollowup(NPC, 1) end
             end
         end
         if State.DialogueLine then
@@ -342,10 +402,10 @@ function Tick(DeltaTime)
             return
         end
     elseif Step > 0 then
-        local Nearby = IsNearMother()
+        local Nearby = FindNearbyNPC()
         ShowPrompt(Nearby)
         if Nearby and Input.WasPressed(Key.F) then
-            StartDialogue()
+            StartDialogue(Nearby)
             return
         end
         local TravelSpeed, DirectionHeld = UpdateDriving()
@@ -356,9 +416,9 @@ end
 
 function EndPlay()
     if State.DialogueLine then EndDialogue() end
-    if State.FollowupLine then ClearFollowup() end
+    if State.Followup then ClearFollowup() end
     RestoreSpeaker()
-    ShowPrompt(false)
+    ShowPrompt(nil)
     UpdateExhaust(0, false, 0)
     if Audio then Audio.Stop() end
 end
