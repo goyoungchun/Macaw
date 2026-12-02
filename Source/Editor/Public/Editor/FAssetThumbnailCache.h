@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "Core/GuidHash.h"
 #include "CoreUObject/TObjectRef.h"
 
 #include "Viewer/FAssetViewer.h"
@@ -171,6 +172,7 @@ namespace Editor {
          * @return 캐시 소유의 네이티브 텍스처 핸들이며 아직 없으면 nullptr입니다.
          */
         void* GetThumbnail(const std::filesystem::path& Path, Asset::EAssetType Type);
+        void* GetTextureThumbnail(const Core::FGuid& Guid);
 
         /**
          * @brief 시퀀스의 미리보기 메시·스켈레톤 연결을 저장하고 관련 썸네일을 무효화합니다.
@@ -290,6 +292,7 @@ namespace Editor {
          * @brief 에셋 키별 촬영 이미지와 요청 상태입니다.
          */
         Core::TMap<Core::FString, FThumbnail> mThumbnails{};
+        Core::TMap<Core::FGuid, std::filesystem::path, Core::FGuidHash> mTexturePaths{};
 
         /**
          * @brief 아직 촬영이 완료되지 않은 썸네일 요청 큐입니다.

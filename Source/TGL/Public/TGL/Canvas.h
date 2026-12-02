@@ -46,31 +46,39 @@ namespace TGL::Canvas {
         Relationship ///< 물리 바디와 제약의 관계 등 항목 사이의 연관입니다.
     };
 
+    enum class EPinHoverStyle {
+        Outline,
+        Row
+    };
+
     inline constexpr float LinkWidth{2.0f}; ///< 공용 링크 굵기입니다.
 
     /**
      * @brief 하나의 캔버스가 사용하는 여백과 색상 설정입니다.
      */
     struct Style {
-        ImVec4 mNodePadding{11.0f, 9.0f, 11.0f, 9.0f}; ///< 노드의 왼쪽·위·오른쪽·아래 여백입니다.
-        float mNodeRounding{9.0f}; ///< 노드 모서리 반경입니다.
+        ImVec4 mNodePadding{ 10.0f, 7.0f, 10.0f, 7.0f }; ///< 노드의 왼쪽·위·오른쪽·아래 여백입니다.
+        float mNodeRounding{ 7.0f }; ///< 노드 모서리 반경입니다.
         float mNodeBorderWidth{1.0f}; ///< 노드 테두리 굵기입니다.
-        ImVec4 mNodeAccent{0.43f, 0.63f, 0.96f, 1.0f}; ///< 노드 머리글의 기본 강조 색입니다.
-        ImVec4 mActiveColor{0.96f, 0.77f, 0.40f, 1.0f}; ///< 활성 노드나 링크 흐름을 강조하는 색입니다.
+        ImVec4 mNodeAccent{ 0.24f, 0.53f, 0.76f, 1.0f }; ///< 노드 머리글의 기본 강조 색입니다.
+        ImVec4 mActiveColor{ 0.32f, 0.86f, 0.78f, 1.0f }; ///< 활성 노드나 링크 흐름을 강조하는 색입니다.
         ImVec4 mErrorColor{0.98f, 0.42f, 0.49f, 1.0f}; ///< 편집 거부와 검증 오류를 표시하는 색입니다.
         /**
          * @brief EStyleColor로 지정하는 캔버스 색상입니다.
          */
         ImVec4 mColors[ColorCount]{
-            {0.075f, 0.088f, 0.112f, 1.0f},
-            {0.31f, 0.37f, 0.46f, 0.18f},
-            {0.115f, 0.135f, 0.171f, 1.0f},
-            {0.28f, 0.34f, 0.43f, 1.0f},
-            {0.52f, 0.66f, 0.85f, 1.0f},
-            {0.51f, 0.76f, 1.0f, 1.0f},
-            {0.86f, 0.90f, 0.96f, 1.0f},
-            {0.50f, 0.81f, 1.0f, 1.0f}
+            { 0.102f, 0.107f, 0.116f, 1.0f },
+            { 0.29f, 0.32f, 0.37f, 0.25f },
+            { 0.073f, 0.082f, 0.097f, 1.0f },
+            { 0.23f, 0.27f, 0.32f, 1.0f },
+            { 0.55f, 0.62f, 0.71f, 1.0f },
+            { 1.0f, 0.66f, 0.24f, 1.0f },
+            { 0.86f, 0.90f, 0.96f, 1.0f },
+            { 1.0f, 0.66f, 0.24f, 1.0f }
         };
+        ImU32 mNodeFieldBackground{ IM_COL32(12, 15, 19, 255) };
+        ImU32 mNodeFieldBorder{ IM_COL32(70, 82, 97, 255) };
+        TGL::Canvas::EPinHoverStyle mPinHoverStyle{TGL::Canvas::EPinHoverStyle::Outline};
     };
 
     /**
@@ -128,6 +136,7 @@ namespace TGL::Canvas {
      * @return 그래프 캔버스 좌표계의 위치입니다.
      */
     ImVec2 GetPointerPosition();
+    ImVec2 ToScreen(const ImVec2& Position);
     /**
      * @brief 현재 캔버스 배율을 조회합니다.
      * @return 캔버스의 확대 배율입니다.
@@ -211,7 +220,9 @@ namespace TGL::Canvas {
      * @param Min 사각형의 좌상단 좌표입니다.
      * @param Max 사각형의 우하단 좌표입니다.
      */
-    void PinRect(ImVec2 Min, ImVec2 Max);
+    void PinRect(ImVec2 Min, ImVec2 Max, ImVec2 Anchor);
+    bool IsPinHovered();
+    void SetPinHoverVisual(ImVec2 Center, float Radius, ImU32 Color, bool Diamond);
     /**
      * @brief 현재 핀 제출을 마치고 위치를 기록합니다.
      */

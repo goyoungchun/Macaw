@@ -12,6 +12,7 @@
 #include "Engine/Component/UPrimitiveComponent.h"
 #include "Engine/Landscape/FLandscapeHeightmapRegion.h"
 #include "Engine/Landscape/FLandscapeSection.h"
+#include "Engine/Landscape/FLandscapeWeightmapData.h"
 #include "ULandscapeComponent.generated.h"
 
 struct FRay;
@@ -77,6 +78,8 @@ namespace Engine {
          * @return 컴포넌트가 보관하는 높이맵 영역의 참조입니다.
          */
         const Engine::FLandscapeHeightmapRegion& GetHeightmapRegion() const;
+        /** @brief 타일에 구운 가중치 텍스처와 머티리얼별 채널 배치를 반환합니다. */
+        const Engine::FLandscapeWeightmapData& GetWeightmapData() const;
 
         /** @brief 타일의 충돌 쿼드를 시작 꼭짓점에서 반대편 꼭짓점으로 나눌지 반환합니다. */
         bool UsesCollisionTessFlag() const;
@@ -158,6 +161,9 @@ namespace Engine {
         void UpdateTilePlacement();
 
     private:
+        UPROPERTY(Serialize)
+        Core::FString mMaterialPath{}; ///< 이 지형 타일에 적용할 표면 재질의 프로젝트 상대 경로입니다.
+
         UPROPERTY(Edit, Serialize, Category = "Landscape", Getter = GetTileX, Setter = SetTileX)
         Int32 mTileX{}; ///< 전체 지형의 X 타일 좌표입니다.
 
@@ -176,6 +182,7 @@ namespace Engine {
         std::shared_ptr<Asset::UStaticMesh> mBaseGrid{}; ///< 원본 격자와 타일 전체 경계를 유지합니다.
         std::shared_ptr<Asset::UStaticMesh> mGrid{}; ///< 원본 해상도에서 피킹에 사용하는 홀 필터링 격자입니다.
         Engine::FLandscapeHeightmapRegion mHeightmapRegion{}; ///< 높이맵 텍스처에서 이 타일이 읽는 영역입니다.
+        Engine::FLandscapeWeightmapData mWeightmapData{}; ///< 타일 등록 중 생성한 가중치 리소스입니다.
         CoreUObject::TObjectRef<Engine::ULandscapeHeightfieldCollisionComponent> mCollisionComponent{};
         FBox mLocalBounds{}; ///< 높이맵을 적용한 타일의 로컬 경계 상자입니다.
     };

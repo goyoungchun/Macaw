@@ -1,6 +1,7 @@
 #include "FLuaRuntime.h"
 
 #include "Core/Literals/UnitLiterals.h"
+#include "Core/Math/FBox.h"
 #include "Core/Math/FRotator.h"
 #include "Core/Math/FQuat.h"
 #include "Core/Math/FTransform.h"
@@ -11,6 +12,7 @@
 #include "Engine/AGameMode.h"
 #include "Engine/AHUD.h"
 #include "Engine/APlayerController.h"
+#include "Engine/AStaticMeshActor.h"
 #include "Engine/UGameInstance.h"
 #include "Engine/Component/UActorComponent.h"
 #include "Engine/Component/UBillboardTextComponent.h"
@@ -24,6 +26,7 @@
 #include "Engine/Component/UStaticMeshComponent.h"
 #include "Engine/Component/UVehicleMovementComponent.h"
 #include "Engine/FWorldHit.h"
+#include "Engine/Navigation/UNavigationSystem.h"
 #include "Engine/Particles/UParticleSystem.h"
 #include "Engine/UWorld.h"
 #include "PhysicsRuntime/FPhysicsRuntime.h"
@@ -369,6 +372,15 @@ void FLuaRuntime::RegisterBindings(sol::state_view Lua) {
         Mesh->SetCollisionEnabled(Enabled);
         return true;
     };
+    Component["SetStaticMeshCollisionEnabled"] = [](const FLuaComponentRef& Ref, bool Enabled) {
+        auto* Mesh{CoreUObject::Cast<Engine::UStaticMeshComponent>(&Ref.Resolve())};
+        if (Mesh == nullptr) {
+            return false;
+        }
+
+        Mesh->SetCollisionEnabled(Enabled);
+        return true;
+    };
     Component["GetBoneWorldLocation"] = [](const FLuaComponentRef& Ref, const Core::FString& BoneName) -> sol::optional<FVector> {
         const auto* Mesh{CoreUObject::Cast<Engine::USkeletalMeshComponent>(&Ref.Resolve())};
         FTransform Transform{};
@@ -403,6 +415,23 @@ void FLuaRuntime::RegisterBindings(sol::state_view Lua) {
         auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(&Ref.Resolve())};
         return Primitive != nullptr && Linear.IsFinite() && Angular.IsFinite() &&
                Primitive->SetPhysicsLinearVelocity(Linear) && Primitive->SetPhysicsAngularVelocity(Angular);
+    };
+    Component["GetPhysicsVelocity"] = [](const FLuaComponentRef& Ref) -> std::tuple<sol::optional<FVector>, sol::optional<FVector>> {
+        const auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(&Ref.Resolve())};
+        if (Primitive == nullptr || !Primitive->IsSimulatingPhysics()) {
+            return {};
+        }
+
+        return {Primitive->GetPhysicsLinearVelocity(), Primitive->GetPhysicsAngularVelocity()};
+    };
+    Component["GetWorldBounds"] = [](const FLuaComponentRef& Ref) -> std::tuple<sol::optional<FVector>, sol::optional<FVector>> {
+        const auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(&Ref.Resolve())};
+        if (Primitive == nullptr) {
+            return {};
+        }
+
+        const FBox Bounds{Primitive->GetWorldBounds()};
+        return {Bounds.mMinimum, Bounds.mMaximum};
     };
     Component["SetPhysicsFriction"] = [](const FLuaComponentRef& Ref, float StaticFriction, float DynamicFriction) {
         auto& Target{Ref.Resolve()};
@@ -628,6 +657,42 @@ void FLuaRuntime::RegisterBindings(sol::state_view Lua) {
             return FActorRef{CoreUObject::MakeObjectRef(Found)};
         }
         return sol::nullopt;
+    };
+    World["SpawnStaticMesh"] = [this](const Core::FString& Name, const Core::FString& MeshPath, const FTransform& Transform, sol::optional<bool> CollisionEnabled) -> sol::optional<FActorRef> {
+        if (MeshPath.empty() || mWorld.GetAssets() == nullptr) {
+            return sol::nullopt;
+        }
+
+        auto* MeshActor{CoreUObject::Cast<Engine::AStaticMeshActor>(mWorld.SpawnActor(Engine::AStaticMeshActor::StaticClass()))};
+        if (MeshActor == nullptr) {
+            return sol::nullopt;
+        }
+
+        const auto Handle{CoreUObject::MakeObjectRef<Engine::AActor>(MeshActor)};
+        auto* Mesh{MeshActor->GetStaticMeshComponent()};
+        Mesh->SetCollisionEnabled(CollisionEnabled.value_or(false));
+        if (!MeshActor->SetName(Name) || !MeshActor->SetActorTransform(Transform) || !Mesh->SetMeshPath(MeshPath)) {
+            mWorld.DestroyActor(Handle);
+            return sol::nullopt;
+        }
+
+        return FActorRef{Handle};
+    };
+    World["DestroyActor"] = [this](const FActorRef& Ref) {
+        return mWorld.DestroyActor(Ref.mActor);
+    };
+    World["FindReachableNavigationPoint"] = [this](const FVector& Start, const FVector& Goal) -> sol::optional<FVector> {
+        const auto* Navigation{mWorld.GetSubsystem<Engine::UNavigationSystem>()};
+        if (Navigation == nullptr) {
+            return sol::nullopt;
+        }
+
+        const Engine::FNavigationPath Path{Navigation->FindPath(Start, Goal)};
+        if (Path.mStatus != Engine::ENavigationPathStatus::Complete || Path.mPoints.empty()) {
+            return sol::nullopt;
+        }
+
+        return Path.mPoints.back();
     };
     World["Raycast"] = [this](const FVector& Origin, const FVector& Direction, const sol::optional<FActorRef>& Ignored) {
         return mWorld.Raycast(Origin, Direction, Ignored ? &Ignored->Resolve() : nullptr);

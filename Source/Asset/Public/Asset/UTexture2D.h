@@ -26,6 +26,12 @@ namespace DirectX {
 namespace Asset {
     class FAssetManager;
 
+    enum class ETextureAddressMode : Uint32 {
+        Wrap,
+        Clamp,
+        Mirror
+    };
+
     /**
      * @brief 2차원 텍스처의 CPU 픽셀과 Direct3D 리소스 관리를 담당합니다.
      */
@@ -148,6 +154,12 @@ namespace Asset {
          * @return 요청한 처리를 완료하면 true, 실패하면 false입니다.
          */
         bool SetSRGB(bool SRGB);
+
+        Asset::ETextureAddressMode GetAddressU() const;
+        Asset::ETextureAddressMode GetAddressV() const;
+        bool SetAddressModes(Asset::ETextureAddressMode U, Asset::ETextureAddressMode V);
+        bool CreateMaterialSampler(ID3D11Device* Device);
+        ID3D11SamplerState* GetMaterialSampler() const;
 
         /**
          * @brief 텍스처에 설정된 GPU 사용 용도 플래그를 반환합니다.
@@ -349,6 +361,9 @@ namespace Asset {
          */
         UPROPERTY(Edit, Serialize, Category = "Settings", Getter = IsSRGB, Setter = SetSRGB)
         bool mSRGB{true};
+        Asset::ETextureAddressMode mAddressU{};
+        Asset::ETextureAddressMode mAddressV{};
+        Microsoft::WRL::ComPtr<ID3D11SamplerState> mMaterialSampler{};
 
         /**
          * @brief 셰이더 읽기·렌더 타깃·깊이 출력의 사용 용도 비트입니다.

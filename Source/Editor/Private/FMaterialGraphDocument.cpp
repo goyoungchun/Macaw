@@ -18,20 +18,27 @@ namespace {
     };
 
     constexpr FNodeId MaterialOutput{0x80000000u};
-    constexpr Uint32 FirstInput{4};
-    constexpr Core::TStaticArray<FExpressionDefinition, 8> Expressions{{
+    constexpr Uint32 FirstInput{7};
+    constexpr char TexturePinType[]{"Texture2D"};
+    constexpr Uint32 TexturePinColor{0xffd7bb78u};
+    constexpr Core::TStaticArray<Uint32, FMaterialExpression::MaxInputs> TextureSampleInputOrder{0, FMaterialExpression::TextureInputIndex, 1, 2, 3};
+    constexpr Core::TStaticArray<FExpressionDefinition, 9> Expressions{{
         {"Constant", "Values", 0, 1},
         {"Scalar Parameter", "Parameters", 0, 1},
         {"Vector Parameter", "Parameters", 0, 3},
         {"Texture Coordinate", "Textures", 0, 1},
-        {"Texture Sample", "Textures", 1, 3},
+        {"Texture Sample", "Textures", 2, 6},
         {"Add", "Math", 2, 1},
         {"Multiply", "Math", 2, 1},
-        {"Component Mask", "Math", 1, 1}
+        {"Component Mask", "Math", 1, 1},
+        {"Texture Object", "Textures", 0, 1}
     }};
     constexpr Core::TStaticArray<const char*, 16> Masks{"", "R", "G", "RG", "B", "RB", "GB", "RGB", "A", "RA", "GA", "RGA", "BA", "RBA", "GBA", "RGBA"};
     constexpr Core::TStaticArray<const char*, 4> Components{"Float", "Float2", "Float3", "Float4"};
     constexpr Core::TStaticArray<const char*, 4> Channels{"X", "Y", "Z", "W"};
+    constexpr Core::TStaticArray<const char*, 4> MipModes{"Automatic", "Mip Level", "Mip Bias", "Derivative"};
+    constexpr Core::TStaticArray<const char*, 3> SamplerSources{"From Texture Asset", "Shared: Wrap", "Shared: Clamp"};
+    constexpr Core::TStaticArray<const char*, 6> SamplerTypes{"Auto", "Color", "Linear Color", "Grayscale", "Masks", "Normal"};
 
     FMaterialExpression* FindExpression(FMaterialGraph& Graph, FNodeId Id) {
         const auto Found{std::ranges::find(Graph.mExpressions, Id.Get(), &FMaterialExpression::mId)};
@@ -40,19 +47,23 @@ namespace {
     }
 
     FMaterialExpressionInput* FindInput(FMaterialGraph& Graph, const FPinRef& Pin) {
-        if (Pin.mPin.Get() < FirstInput || Pin.mPin.Get() > FirstInput + 1) {
+        if (Pin.mPin.Get() < FirstInput || Pin.mPin.Get() >= FirstInput + FMaterialExpression::MaxInputs) {
             return nullptr;
         }
 
         const auto Index{Pin.mPin.Get() - FirstInput};
 
         if (Pin.mNode == MaterialOutput) {
-            return Index == 0 ? &Graph.mBaseColor : &Graph.mEmissive;
+            if (Index < 2) {
+                return Index == 0 ? &Graph.mBaseColor : &Graph.mEmissive;
+            }
+
+            return nullptr;
         }
 
         FMaterialExpression* Expression{FindExpression(Graph, Pin.mNode)};
 
-        return Expression != nullptr && Index < Expressions[static_cast<Uint32>(Expression->mType)].mInputs ? &Expression->mInputs[Index] : nullptr;
+        return Expression != nullptr && (Expression->GetInputMask() & (1u << Index)) != 0 ? &Expression->mInputs[Index] : nullptr;
     }
 
     bool Validate(const FMaterialGraph& Graph, Core::FString& Error) {
@@ -85,7 +96,7 @@ namespace {
 
     void AppendLink(std::vector<FLinkView>& Links, const FMaterialExpressionInput& Connection, FNodeId Target, Uint32 Index) {
         if (Connection.mExpression != 0) {
-            const FLinkId Id{Target.Get() * 2 + Index + 1};
+            const FLinkId Id{Target.Get() * FMaterialExpression::MaxInputs + Index + 1};
             Links.push_back({Id, FPinRef{{Connection.mExpression}, {Connection.mOutput}}, FPinRef{Target, {FirstInput + Index}}});
         }
     }
@@ -97,30 +108,67 @@ namespace {
         return Property;
     }
 
-    FNodeView MakeNode(const FMaterialExpression& Expression) {
+    FPropertyView MakeAdvancedProperty(const char* Name, FPropertyValue Value) {
+        FPropertyView Property{Name, Name, std::move(Value)};
+        Property.mInlineEditable = true;
+        Property.mAdvanced = true;
+
+        return Property;
+    }
+
+    FPropertyView MakeAdvancedChoice(const char* Name, std::span<const char* const> Options, Uint32 Selected) {
+        FPropertyView Property{MakeAdvancedProperty(Name, std::string{Options[Selected]})};
+        Property.mOptions.assign(Options.begin(), Options.end());
+
+        return Property;
+    }
+
+    FNodeView MakeNode(const FMaterialExpression& Expression, const FMaterialExpression* TextureSource) {
         const FExpressionDefinition& Definition{Expressions[static_cast<Uint32>(Expression.mType)]};
         FNodeView Node{{Expression.mId}, {Expression.mX, Expression.mY}, Definition.mName, Expression.mName};
+        const bool TextureSample{Expression.mType == EMaterialExpression::TextureSample};
+        const bool TextureObject{Expression.mType == EMaterialExpression::TextureObject};
+        const bool TextureLinked{TextureSample && Expression.mInputs[FMaterialExpression::TextureInputIndex].mExpression != 0};
+        const Uint32 InputMask{Expression.GetInputMask()};
 
-        for (Uint32 Index{}; Index < Definition.mInputs; ++Index) {
-            const bool IsUV{Expression.mType == EMaterialExpression::TextureSample};
-            const char* Label{IsUV ? "UV" : Expression.mType == EMaterialExpression::ComponentMask ? "Input" : Index == 0 ? "A" : "B"};
-            const char* Default{IsUV ? "UV0" : Expression.mType == EMaterialExpression::Multiply ? "1" : "0"};
-            Node.mPins.push_back({{FirstInput + Index}, EPinDirection::Input, Label, IsUV ? "Float2" : "Number", FPropertyValue{std::string{Default}}});
+        for (Uint32 Slot{}; Slot < FMaterialExpression::MaxInputs; ++Slot) {
+            const Uint32 Index{TextureSample ? TextureSampleInputOrder[Slot] : Slot};
+            if ((InputMask & (1u << Index)) == 0) {
+                continue;
+            }
+
+            if (TextureSample && Index == FMaterialExpression::TextureInputIndex) {
+                Node.mPins.push_back({{FirstInput + Index}, EPinDirection::Input, "Tex", TexturePinType, {}, TexturePinColor});
+            } else if (TextureSample) {
+                const Core::TStaticArray<const char*, 4> Names{"UVs", MipModes[static_cast<Uint32>(Expression.mMipMode)], "DDX(UVs)", "DDY(UVs)"};
+                constexpr Core::TStaticArray<const char*, 4> Defaults{"UV0", "", "ddx(UVs)", "ddy(UVs)"};
+                const FPropertyValue Default{Index == 1 ? FPropertyValue{static_cast<double>(Expression.mMipValue)} : FPropertyValue{std::string{Defaults[Index]}}};
+                Node.mPins.push_back({{FirstInput + Index}, EPinDirection::Input, Names[Index], Index == 1 ? "Float" : "Float2", Default});
+            } else {
+                const char* Label{Expression.mType == EMaterialExpression::ComponentMask ? "Input" : Index == 0 ? "A" : "B"};
+                const char* Default{Expression.mType == EMaterialExpression::Multiply ? "1" : "0"};
+                Node.mPins.push_back({{FirstInput + Index}, EPinDirection::Input, Label, "Number", FPropertyValue{std::string{Default}}});
+            }
         }
 
-        if (Definition.mOutputs == 3) {
+        if (Definition.mOutputs > 1) {
             Node.mPins.push_back({{1}, EPinDirection::Output, "RGB", "Float3"});
+            if (TextureSample) {
+                Node.mPins.push_back({{4}, EPinDirection::Output, "R", "Float", {}, 0xff5151e8u});
+                Node.mPins.push_back({{5}, EPinDirection::Output, "G", "Float", {}, 0xff68ca51u});
+                Node.mPins.push_back({{6}, EPinDirection::Output, "B", "Float", {}, 0xffef9a55u});
+            }
             Node.mPins.push_back({{2}, EPinDirection::Output, "A", "Float"});
             Node.mPins.push_back({{3}, EPinDirection::Output, "RGBA", "Float4"});
+        } else if (TextureObject) {
+            Node.mPins.push_back({{1}, EPinDirection::Output, "Texture", TexturePinType, {}, TexturePinColor});
         } else {
             const char* Type{Expression.mType == EMaterialExpression::Constant ? Components[Expression.mComponents - 1] : Expression.mType == EMaterialExpression::ScalarParameter ? "Float" : Expression.mType == EMaterialExpression::TextureCoordinate ? "Float2" : "Number"};
             Node.mPins.push_back({{1}, EPinDirection::Output, "Value", Type});
         }
 
         if (Expression.mType == EMaterialExpression::Constant) {
-            FPropertyView Property{MakeProperty("Components", std::string{Components[Expression.mComponents - 1]})};
-            Property.mOptions.assign(Components.begin(), Components.end());
-            Node.mProperties.push_back(std::move(Property));
+            Node.mProperties.push_back(MakeAdvancedChoice("Components", Components, Expression.mComponents - 1));
         }
 
         if (Expression.mType == EMaterialExpression::ScalarParameter || Expression.mType == EMaterialExpression::VectorParameter) {
@@ -132,22 +180,42 @@ namespace {
             const Uint32 Count{Expression.mType == EMaterialExpression::VectorParameter ? 4u : Expression.mComponents};
 
             for (Uint32 Index{}; Index < Count; ++Index) {
-                FPropertyView Property{MakeProperty(Channels[Index], static_cast<double>(Values[Index]))};
+                const FPropertyValue Value{static_cast<double>(Values[Index])};
+                FPropertyView Property{Expression.mType == EMaterialExpression::Constant ? MakeAdvancedProperty(Channels[Index], Value) : MakeProperty(Channels[Index], Value)};
                 Property.mNumeric = FNumericEditor{0.0, 0.0, 0.01f};
                 Node.mProperties.push_back(std::move(Property));
             }
         }
 
-        if (Expression.mType == EMaterialExpression::TextureSample) {
-            FPropertyView Property{MakeProperty("Texture", Expression.mTexture.IsValid() ? Expression.mTexture.ToString() : Core::FString{})};
-            Property.mCustomEditor = "Texture";
+        if (TextureSample || TextureObject) {
+            FPropertyView Property{MakeProperty("Texture", TextureSource != nullptr && TextureSource->mTexture.IsValid() ? TextureSource->mTexture.ToString() : Core::FString{})};
+            Property.mCustomEditor = TextureObject ? "Texture Object" : "Texture";
+            Property.mReadOnly = TextureLinked;
             Node.mProperties.push_back(std::move(Property));
         }
 
-        if (Expression.mType == EMaterialExpression::ComponentMask) {
-            FPropertyView Property{MakeProperty("Channels", std::string{Masks[Expression.mMask]})};
-            Property.mOptions.assign(Masks.begin() + 1, Masks.end());
+        if (TextureSample) {
+            Node.mProperties.push_back(MakeAdvancedChoice("Mip Value Mode", MipModes, static_cast<Uint32>(Expression.mMipMode)));
+            Node.mProperties.push_back(MakeAdvancedChoice("Sampler Source", SamplerSources, static_cast<Uint32>(Expression.mSamplerSource)));
+        }
+
+        if (TextureSample || TextureObject) {
+            const EMaterialSamplerType SamplerType{TextureSource != nullptr ? TextureSource->mSamplerType : Expression.mSamplerType};
+            FPropertyView Property{MakeAdvancedChoice("Sampler Type", SamplerTypes, static_cast<Uint32>(SamplerType))};
+            Property.mReadOnly = TextureLinked;
             Node.mProperties.push_back(std::move(Property));
+        }
+
+        if (TextureSample) {
+            if ((InputMask & 0b0010u) != 0 && Expression.mInputs[1].mExpression == 0) {
+                FPropertyView MipValue{MakeAdvancedProperty("Mip Value", static_cast<double>(Expression.mMipValue))};
+                MipValue.mNumeric = FNumericEditor{0.0, 0.0, 0.1f};
+                Node.mProperties.push_back(std::move(MipValue));
+            }
+        }
+
+        if (Expression.mType == EMaterialExpression::ComponentMask) {
+            Node.mProperties.push_back(MakeAdvancedChoice("Channels", std::span{Masks}.subspan(1), Expression.mMask - 1));
         }
 
         return Node;
@@ -177,10 +245,17 @@ std::vector<FDiagnostic> FMaterialGraphDocument::ValidateDocument(const FGraphVi
 }
 
 std::vector<FNodeAction> FMaterialGraphDocument::CollectNodeActions(const FGraphView&, const std::optional<FEndpoint>&, const FPinView* FromPin) const {
+    if (FromPin != nullptr && FromPin->mType == TexturePinType) {
+        const EMaterialExpression Type{FromPin->mDirection == EPinDirection::Input ? EMaterialExpression::TextureObject : EMaterialExpression::TextureSample};
+        const FExpressionDefinition& Definition{Expressions[static_cast<Uint32>(Type)]};
+        return {{Definition.mName, Definition.mName, Definition.mCategory}};
+    }
+
     std::vector<FNodeAction> Actions{};
 
     for (const FExpressionDefinition& Definition : Expressions) {
-        if (FromPin == nullptr || FromPin->mDirection == EPinDirection::Input || Definition.mInputs != 0) {
+        const auto Type{static_cast<EMaterialExpression>(&Definition - Expressions.data())};
+        if (FromPin == nullptr || (Type != EMaterialExpression::TextureObject && (FromPin->mDirection == EPinDirection::Input || Definition.mInputs != 0))) {
             Actions.push_back({Definition.mName, Definition.mName, Definition.mCategory});
         }
     }
@@ -188,8 +263,8 @@ std::vector<FNodeAction> FMaterialGraphDocument::CollectNodeActions(const FGraph
     return Actions;
 }
 
-bool FMaterialGraphDocument::ArePinTypesCompatible(const FPinView&, const FPinView&) const {
-    return true;
+bool FMaterialGraphDocument::ArePinTypesCompatible(const FPinView& Output, const FPinView& Input) const {
+    return (Output.mType == TexturePinType) == (Input.mType == TexturePinType);
 }
 
 FConnectionResult FMaterialGraphDocument::CheckConnectionRules(const FGraphView&, const FConnect& Connection) const {
@@ -231,9 +306,13 @@ FEditResult FMaterialGraphDocument::ApplyEdit(const FCreateNode& Edit) {
     if (Edit.mConnectFrom) {
         const FPinRef Existing{std::get<FPinRef>(*Edit.mConnectFrom)};
         const bool FromOutput{Edit.mConnectDirection == EPinDirection::Output};
-        const Uint32 Count{FromOutput ? Definition->mInputs : Definition->mOutputs};
+        const Uint32 Count{FromOutput ? FMaterialExpression::MaxInputs : Definition->mOutputs};
 
         for (Uint32 Index{}; Index < Count; ++Index) {
+            if (FromOutput && (mGraph.mExpressions.back().GetInputMask() & (1u << Index)) == 0) {
+                continue;
+            }
+
             const FPinRef NewPin{Created, {FromOutput ? FirstInput + Index : Index + 1}};
 
             if (TryConnect(mGraph, FromOutput ? Existing : NewPin, FromOutput ? NewPin : Existing, Error)) {
@@ -291,12 +370,16 @@ FEditResult FMaterialGraphDocument::ApplyEdit(const FDeleteSelection& Edit) {
             continue;
         }
 
-        for (const FLinkView& Link : View.mLinks) {
-            if (std::get<FPinRef>(Link.mFrom).mNode == *NodeId) {
-                if (FMaterialExpressionInput* Target{FindInput(mGraph, std::get<FPinRef>(Link.mTo))}) {
-                    if (Target->mExpression == NodeId->Get()) {
-                        *Target = {};
-                    }
+        for (FMaterialExpressionInput* Output : {&mGraph.mBaseColor, &mGraph.mEmissive}) {
+            if (Output->mExpression == NodeId->Get()) {
+                *Output = {};
+            }
+        }
+
+        for (FMaterialExpression& Expression : mGraph.mExpressions) {
+            for (FMaterialExpressionInput& Input : Expression.mInputs) {
+                if (Input.mExpression == NodeId->Get()) {
+                    Input = {};
                 }
             }
         }
@@ -329,6 +412,22 @@ FEditResult FMaterialGraphDocument::ApplyEdit(const FSetProperty& Edit) {
     } else if (Edit.mKey == "Channels") {
         const auto Found{std::ranges::find(Masks, std::get<std::string>(Edit.mValue))};
         Updated.mMask = static_cast<Uint32>(Found - Masks.begin());
+    } else if (Edit.mKey == "Mip Value Mode") {
+        const auto Found{std::ranges::find(MipModes, std::get<std::string>(Edit.mValue))};
+        Updated.mMipMode = static_cast<EMaterialMipMode>(Found - MipModes.begin());
+    } else if (Edit.mKey == "Sampler Source") {
+        const auto Found{std::ranges::find(SamplerSources, std::get<std::string>(Edit.mValue))};
+        Updated.mSamplerSource = static_cast<EMaterialSamplerSource>(Found - SamplerSources.begin());
+    } else if (Edit.mKey == "Sampler Type") {
+        const auto Found{std::ranges::find(SamplerTypes, std::get<std::string>(Edit.mValue))};
+        Updated.mSamplerType = static_cast<EMaterialSamplerType>(Found - SamplerTypes.begin());
+    } else if (Edit.mKey == "Mip Value") {
+        const double Value{std::get<double>(Edit.mValue)};
+        if (!std::isfinite(Value) || std::abs(Value) > std::numeric_limits<float>::max()) {
+            return {EEditStatus::Rejected, "Enter a finite mip value."};
+        }
+
+        Updated.mMipValue = static_cast<float>(Value);
     } else if (Edit.mKey == "Texture") {
         const std::string& Guid{std::get<std::string>(Edit.mValue)};
         Updated.mTexture = Core::FGuid::Null();
@@ -362,10 +461,11 @@ FEditResult FMaterialGraphDocument::ApplyEdit(const FSetProperty& Edit) {
 }
 
 FEditResult FMaterialGraphDocument::ApplyEdit(const FDisconnectInputs& Edit) {
-    for (Uint32 Index{}; Index < 2; ++Index) {
-        if (FMaterialExpressionInput* Input{FindInput(mGraph, {Edit.mNode, {FirstInput + Index}})}) {
-            *Input = {};
-        }
+    if (Edit.mNode == MaterialOutput) {
+        mGraph.mBaseColor = {};
+        mGraph.mEmissive = {};
+    } else if (FMaterialExpression* Expression{FindExpression(mGraph, Edit.mNode)}) {
+        Expression->mInputs = {};
     }
 
     return {EEditStatus::Applied};
@@ -384,10 +484,13 @@ void FMaterialGraphDocument::Refresh() {
     AppendLink(Links, mGraph.mEmissive, MaterialOutput, 1);
 
     for (const FMaterialExpression& Expression : mGraph.mExpressions) {
-        Nodes.push_back(MakeNode(Expression));
+        Nodes.push_back(MakeNode(Expression, mGraph.GetTextureSource(Expression)));
+        const Uint32 InputMask{Expression.GetInputMask()};
 
         for (Uint32 Index{}; Index < Expression.mInputs.size(); ++Index) {
-            AppendLink(Links, Expression.mInputs[Index], {Expression.mId}, Index);
+            if ((InputMask & (1u << Index)) != 0) {
+                AppendLink(Links, Expression.mInputs[Index], {Expression.mId}, Index);
+            }
         }
     }
 

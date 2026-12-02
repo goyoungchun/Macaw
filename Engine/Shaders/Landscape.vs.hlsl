@@ -1,4 +1,5 @@
 #include "LandscapeVertex.hlsli"
+#include "LandscapeWeightmap.hlsli"
 #include "MeshVertex.hlsli"
 
 struct FLandscapeSurfaceVertex {
@@ -20,8 +21,14 @@ FLandscapeSurfaceVertex VertexMain(FMeshVertexInput Input) {
     Input.mNormal = Normal;
     Input.mTangent = float4(dot(Tangent, Tangent) > 0.0f ? Tangent : float3(1.0f, 0.0f, 0.0f), 1.0f);
 
+    const float2 LocalQuads =
+        Input.mPosition.xy * LandscapeHeightmapOriginAndQuadsPerMeter.z;
     FLandscapeSurfaceVertex Output;
     Output.mSurface = BuildPixelInput(Input);
-    Output.mQuadPosition = Input.mPosition.xy * LandscapeHeightmapOriginAndQuadsPerMeter.z;
+    Output.mQuadPosition = LocalQuads;
+
+    // LOD 모핑이 반영된 격자점을 Weightmap의 텍셀 중심에 맞춥니다.
+    Output.mSurface.mWeightmapUV =
+        (LocalQuads + 0.5f) * LandscapeInverseWeightmapSize;
     return Output;
 }

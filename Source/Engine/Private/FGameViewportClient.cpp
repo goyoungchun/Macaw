@@ -5,12 +5,16 @@
  */
 
 #include "Engine/FGameViewportClient.h"
+#include "CoreUObject/Reflection/Cast.h"
+#include "Engine/AActor.h"
 #include "Engine/AHUD.h"
 #include "Engine/APlayerController.h"
+#include "Engine/Component/UShapeComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/FWorldContext.h"
 #include "Engine/Subsystem/ULoadingScreenSubsystem.h"
 #include "Engine/UGameInstance.h"
+#include "Engine/ULevel.h"
 #include "Engine/UWorld.h"
 #include "Engine/UWorldSettings.h"
 #include "Engine/Component/UCameraComponent.h"
@@ -157,12 +161,44 @@ namespace Engine {
 				Engine::PhysicsBodyDrawing::DrawWorldBodies(DrawInterface, *World, mPhysicsBodyLineThickness);
 				Family.mEditorElements = &DrawInterface;
 				Family.mViewMode = Engine::EViewMode::PhysicsBodies;
-			} else if (mShowWorldPartitionCells) {
-				Family.mViewMode = Engine::EViewMode::WorldPartitionCells;
+			} else {
+				if (mShowWorldPartitionCells) {
+					Family.mViewMode = Engine::EViewMode::WorldPartitionCells;
 
-				if (const Engine::UWorldSettings* WorldSettings{World->GetWorldSettings()}) {
-					Family.mWorldPartitionGridOrigin = WorldSettings->GetWorldPartitionGridOrigin();
-					Family.mWorldPartitionCellSize = WorldSettings->GetWorldPartitionCellSize();
+					if (const Engine::UWorldSettings* WorldSettings{World->GetWorldSettings()}) {
+						Family.mWorldPartitionGridOrigin = WorldSettings->GetWorldPartitionGridOrigin();
+						Family.mWorldPartitionCellSize = WorldSettings->GetWorldPartitionCellSize();
+					}
+				}
+
+				// 인게임 표시가 허용된 볼륨 셰이프의 와이어프레임 선을 수집
+				bool HasVisibleGameShapes{};
+
+				for (const Engine::ULevel* Level : World->GetActiveLevels()) {
+					if (Level == nullptr) {
+						continue;
+					}
+
+					for (const auto& Actor : Level->GetActors()) {
+						if (Actor == nullptr || Actor->IsPendingDestroy() || !Actor->IsVisible()) {
+							continue;
+						}
+
+						for (const auto& Component : Actor->GetComponents()) {
+							if (const Engine::UShapeComponent* Shape{CoreUObject::Cast<Engine::UShapeComponent>(Component.get())}) {
+								if (!Shape->IsHiddenInGame()) {
+									Shape->DrawDebug(DrawInterface);
+									HasVisibleGameShapes = true;
+								}
+							}
+						}
+					}
+				}
+
+				if (HasVisibleGameShapes) {
+					Family.mEditorElements = &DrawInterface;
+					Family.mShowFlags.mLightIcons = false;
+					Family.mShowFlags.mFogIcons = false;
 				}
 			}
 

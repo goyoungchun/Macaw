@@ -33,6 +33,7 @@ namespace Engine {
     class FProject;
     class UWorld;
     class AActor;
+	class APawn;
     class AStaticMeshActor;
     class ASkeletalMeshActor;
     class ACameraActor;
@@ -59,9 +60,35 @@ namespace Editor {
 
     class UEditorActorSubsystem;
     class USubobjectDataSubsystem;
+	class FWorldPartitionEditorCache;
 
     class FEditorViewport;
     struct FLandscapeCreateSettings;
+
+	// 에디터에서 사륜 차량 폰을 일괄 생성할 때 사용하는 설정 구조체
+	struct FVehicleCreateSettings {
+		Core::FString mName{"Vehicle"};
+		std::filesystem::path mBodyMeshSource{};
+		std::filesystem::path mWheelLeftMeshSource{};
+		std::filesystem::path mWheelRightMeshSource{};
+		bool mUseSameWheelMesh{false};
+		bool mAutoFitFromMeshes{true};
+		FVector mChassisBoxExtent{2.0f, 1.0f, 0.7f};
+		float mChassisBoxCenterZ{1.5f};
+		float mChassisMassKg{1800.0f};
+		float mWheelRadius{0.5f};
+		float mWheelWidth{0.35f};
+		float mWheelMassKg{45.0f};
+		float mFrontWheelX{1.3f};
+		float mRearWheelX{-1.3f};
+		float mWheelTrackHalfY{1.2f};
+		float mWheelCenterZ{0.5f};
+		float mMaxCompression{0.35f};
+		float mMaxDroop{0.35f};
+		float mSpringStrength{45000.0f};
+		float mDamperRate{5500.0f};
+		bool mAttachDriveScriptAndCamera{true};
+	};
 
     /**
      * @brief 명시적인 편집 월드와 선택을 소유하고 패널, 콘솔과 기즈모의 편집 요청을 처리합니다.
@@ -479,6 +506,15 @@ namespace Editor {
          */
         bool BuildLandscape(CoreUObject::TObjectRef<Engine::ALandscape> Landscape);
 
+		// 선택한 차체와 바퀴 메시로 사륜 차량 폰을 실행 취소 가능한 편집으로 생성
+		Engine::APawn* CreateVehicle(const Editor::FVehicleCreateSettings& Settings, Core::FString& Error);
+
+		// 콘텐츠 브라우저나 다른 패널에서 차량 생성 모달 열기를 요청
+		void RequestNewVehicleModal(const std::filesystem::path& PreferredDirectory = {});
+
+		// 대기 중인 차량 생성 모달 열기 요청을 소비
+		bool ConsumeNewVehicleModalRequest(std::filesystem::path& OutPreferredDirectory);
+
         /**
          * @brief 편집 월드에 기본 카메라 액터를 생성합니다.
          * @return 생성한 객체의 비소유 주소이며, 생성에 실패하면 nullptr입니다.
@@ -617,6 +653,8 @@ namespace Editor {
          * @return 컨텍스트가 유지하는 경로의 참조입니다.
          */
         const std::filesystem::path& GetScenePath() const;
+		Uint64 GetSceneRevision() const;
+		FWorldPartitionEditorCache& GetWorldPartitionCache();
 
         /**
          * @brief 마지막 저장 이후 변경 여부를 반환합니다.
@@ -1111,6 +1149,7 @@ namespace Editor {
          * @brief 현재 장면 파일 경로입니다.
          */
         std::filesystem::path mScenePath{};
+		std::unique_ptr<FWorldPartitionEditorCache> mWorldPartitionCache{};
 
         /**
          * @brief 실행 취소·다시 실행할 장면 편집 명령 목록입니다.
@@ -1197,6 +1236,9 @@ namespace Editor {
          * @brief 그림자 아틀라스 검사 창의 표시 상태입니다.
          */
         bool mShadowAtlasOpen{};
+
+		bool mNewVehicleModalRequested{};
+		std::filesystem::path mNewVehiclePreferredDirectory{};
 
         /**
          * @brief 마지막 항목을 주 대상으로 사용하는 편집 월드의 액터 선택 집합입니다.

@@ -158,14 +158,19 @@ std::shared_ptr<const Engine::FLandscapeGridLods> Engine::AcquireLandscapeGridLo
     return Lods;
 }
 
-FLandscapeComponentSceneProxy::FLandscapeComponentSceneProxy(std::shared_ptr<Asset::UStaticMesh> Grid, std::shared_ptr<Asset::UTexture2D> Heightmap, const FVector2& HeightmapOrigin, const FLandscapeHeightEncoding& HeightEncoding, std::shared_ptr<const FLandscapeGridLods> GridLods, const FLandscapeTileLocation& TileLocation, FLandscapeHoleMask HoleMask)
+FLandscapeComponentSceneProxy::FLandscapeComponentSceneProxy(
+    std::shared_ptr<Asset::UStaticMesh> Grid, std::shared_ptr<Asset::UTexture2D> Heightmap,
+    const FVector2& HeightmapOrigin, const FLandscapeHeightEncoding& HeightEncoding,
+    std::shared_ptr<const FLandscapeGridLods> GridLods, const FLandscapeTileLocation& TileLocation,
+    FLandscapeHoleMask HoleMask, const FLandscapeWeightmapData& WeightmapData)
     : mGrid{std::move(Grid)},
       mHeightmap{std::move(Heightmap)},
       mHeightmapOrigin{HeightmapOrigin},
       mHeightEncoding{HeightEncoding},
       mGridLods{std::move(GridLods)},
       mTileLocation{TileLocation},
-      mHoleMask{std::move(HoleMask)} {
+      mHoleMask{std::move(HoleMask)},
+      mWeightmapData{WeightmapData} {
 }
 
 EVertexFactoryType FLandscapeComponentSceneProxy::GetVertexFactoryType() const {
@@ -182,4 +187,8 @@ const FVector2& FLandscapeComponentSceneProxy::GetHeightmapOrigin() const {
 
 const Engine::FLandscapeHeightEncoding& FLandscapeComponentSceneProxy::GetHeightEncoding() const {
     return mHeightEncoding;
+}
+
+const Engine::FLandscapeWeightmapData& FLandscapeComponentSceneProxy::GetWeightmapData() const {
+    return mWeightmapData;
 }

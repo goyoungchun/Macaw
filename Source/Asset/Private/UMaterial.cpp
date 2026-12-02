@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <unordered_set>
 #include <utility>
 
 namespace Asset {
@@ -44,6 +45,37 @@ namespace Asset {
 		: mShader{RenderCore::UShader::GetDefault()} {
     }
 
+    const Core::TArray<Asset::FLandscapeMaterialLayer>& Asset::UMaterial::GetLandscapeLayers() const {
+        return mLandscapeLayers;
+    }
+
+    bool Asset::UMaterial::SetLandscapeLayers(Core::TArray<Asset::FLandscapeMaterialLayer> Layers) {
+        // 일반 머티리얼은 목록이 비어 있고 Splat 머티리얼은 RGBA 네 레이어를 정의합니다.
+        if (!Layers.empty() && Layers.size() != LandscapeLayerCount) {
+            return false;
+        }
+
+        std::unordered_set<Core::FName, Core::FNameHash> LayerNames{};
+        for (const auto& Layer : Layers) {
+            if (Layer.mLayerName.IsNone() ||
+                Layer.mLayerName.ToString().find('\0') != Core::FString::npos ||
+                !IsContentPath(Layer.mAlbedoTexturePath) ||
+                !IsContentPath(Layer.mNormalTexturePath) ||
+                !std::isfinite(Layer.mTilesPerMeter) || Layer.mTilesPerMeter <= 0.0f ||
+                !LayerNames.insert(Layer.mLayerName).second) {
+                return false;
+            }
+        }
+
+        mLandscapeLayers = std::move(Layers);
+        mLandscapeLayerTextures = {};
+        return true;
+    }
+
+    const Asset::UMaterial::FLandscapeLayerTextures& Asset::UMaterial::GetLandscapeLayerTextures() const {
+        return mLandscapeLayerTextures;
+    }
+
     /**
      * @brief 기본 소멸자이며, GPU 상수 버퍼는 ComPtr 멤버가 해제합니다.
      */
@@ -69,14 +101,30 @@ namespace Asset {
             }
 
             for (Index_t Index{}; Index < Program.mTextures.size(); ++Index) {
-                const Core::FGuid& Guid{Program.mTextures[Index]};
+                const Asset::FMaterialGraphTexture& Sample{Program.mTextures[Index]};
+                const Core::FGuid& Guid{Sample.mGuid};
+
+                if (Sample.mRequiresTexture && !Guid.IsValid()) {
+                    ErrorExpression = Sample.mExpression;
+                    Error = "Assign a texture to this Texture Object.";
+
+                    return false;
+                }
 
                 if (Guid.IsValid()) {
                     Asset::UTexture2D* Texture{Assets.LoadTextureByGuid(Guid, Error)};
 
                     if (Texture == nullptr) {
-                        ErrorExpression = Program.mTextureExpressions[Index];
+                        ErrorExpression = Sample.mExpression;
                         Error = "Cannot resolve graph texture " + Guid.ToString() + ": " + Error;
+
+                        return false;
+                    }
+
+                    const bool NeedsSRGB{Sample.mSamplerType == Asset::EMaterialSamplerType::Color};
+                    if (Sample.mSamplerType != Asset::EMaterialSamplerType::Auto && Texture->IsSRGB() != NeedsSRGB) {
+                        ErrorExpression = Sample.mExpression;
+                        Error = NeedsSRGB ? "The Color sampler requires an sRGB texture." : "This sampler type requires a linear texture.";
 
                         return false;
                     }
@@ -99,14 +147,20 @@ namespace Asset {
         return true;
     }
 
-    void Asset::UMaterial::BindMaterialGraph(ID3D11DeviceContext* Context, ID3D11ShaderResourceView* DefaultTexture) const {
+    void Asset::UMaterial::BindMaterialGraph(ID3D11DeviceContext* Context, ID3D11ShaderResourceView* DefaultTexture, ID3D11SamplerState* DefaultSampler, ID3D11SamplerState* ClampSampler) const {
         Core::TStaticArray<ID3D11ShaderResourceView*, Asset::FMaterialGraph::MaxTextures> Views{};
+        Core::TStaticArray<ID3D11SamplerState*, Asset::FMaterialGraph::MaxTextures + 1> Samplers{};
+        Samplers[0] = ClampSampler;
 
         for (Index_t Index{}; Index < mMaterialGraphProgram.mTextures.size(); ++Index) {
-            Views[Index] = mGraphTextures[Index] != nullptr ? mGraphTextures[Index]->GetShaderResourceView() : DefaultTexture;
+            Asset::UTexture2D* Texture{mGraphTextures[Index].Get()};
+            Views[Index] = Texture != nullptr ? Texture->GetShaderResourceView() : DefaultTexture;
+            ID3D11SamplerState* Sampler{Texture != nullptr ? Texture->GetMaterialSampler() : nullptr};
+            Samplers[Index + 1] = Sampler != nullptr ? Sampler : DefaultSampler;
         }
 
         Context->PSSetShaderResources(Asset::FMaterialGraph::TextureSlot, static_cast<UINT>(Views.size()), Views.data());
+        Context->PSSetSamplers(Asset::FMaterialGraph::ClampSamplerSlot, static_cast<UINT>(Samplers.size()), Samplers.data());
 
         if (mMaterialGraphProgram.mParameters.empty()) {
             decltype(mGraphParameters)::Unbind(Context, RenderCore::EShaderStage::Pixel, Asset::FMaterialGraph::ParameterSlot);
@@ -293,6 +347,23 @@ namespace Asset {
             return false;
         }
 
+        FLandscapeLayerTextures LandscapeTextures{};
+        for (Index_t LayerIndex{}; LayerIndex < mLandscapeLayers.size(); ++LayerIndex) {
+            const auto& Layer{mLandscapeLayers[LayerIndex]};
+            auto* Albedo{Assets.LoadTexture(Core::FilePath::FromUtf8(Layer.mAlbedoTexturePath), Error)};
+            if (Albedo == nullptr) {
+                return false;
+            }
+
+            auto* Normal{Assets.LoadNormalMap(Core::FilePath::FromUtf8(Layer.mNormalTexturePath), Error)};
+            if (Normal == nullptr) {
+                return false;
+            }
+
+            LandscapeTextures[LayerIndex] = Albedo;
+            LandscapeTextures[LandscapeLayerCount + LayerIndex] = Normal;
+        }
+
         mSpecularTexture = SpecularTexture;
         mEmissiveTexture = EmissiveTexture;
         mReflectionTexture = ReflectionTexture;
@@ -300,6 +371,7 @@ namespace Asset {
 
         mBaseColorTexture = BaseTexture;
         mNormalMapTexture = NormalTexture;
+        mLandscapeLayerTextures = std::move(LandscapeTextures);
 
         return true;
     }
@@ -314,7 +386,7 @@ namespace Asset {
 
         if (mMaterialGraph) {
             for (const auto& Texture : mGraphTextures) {
-                if (Texture != nullptr && (!Texture->CreateResources(Device) || Texture->GetShaderResourceView() == nullptr)) {
+                if (Texture != nullptr && (!Texture->CreateResources(Device) || Texture->GetShaderResourceView() == nullptr || !Texture->CreateMaterialSampler(Device))) {
                     return false;
                 }
             }
@@ -349,6 +421,14 @@ namespace Asset {
 
             for (Index_t Index{}; Index < Textures.size(); ++Index) {
                 if ((!Paths[Index]->empty() && Textures[Index] == nullptr) || (Textures[Index] != nullptr && !Textures[Index]->CreateResources(Device))) {
+                    return false;
+                }
+            }
+        }
+
+        if (!mMaterialGraph && !mLandscapeLayers.empty()) {
+            for (const auto& Texture : mLandscapeLayerTextures) {
+                if (Texture == nullptr || !Texture->CreateResources(Device) || Texture->GetShaderResourceView() == nullptr) {
                     return false;
                 }
             }

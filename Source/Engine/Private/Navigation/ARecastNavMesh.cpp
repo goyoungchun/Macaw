@@ -162,14 +162,17 @@ namespace Engine {
     }
 
     Engine::FNavigationPath FPImplRecastNavMesh::FindPath(const FVector& Start, const FVector& Goal) const {
+        // NaN이나 무한대가 포함된 좌표는 Detour에 전달하기 전에 실패로 처리합니다.
         if (!Start.IsFinite() || !Goal.IsFinite()) {
             return {Engine::ENavigationPathStatus::Failed};
         }
 
+        // 출발점과 목표점을 Y축이 위쪽인 Recast 좌표계로 변환합니다.
         const FVector RecastStart{Engine::ToRecastPosition(Start)};
         const FVector RecastGoal{Engine::ToRecastPosition(Goal)};
         const float StartPosition[]{RecastStart.x, RecastStart.y, RecastStart.z};
         const float GoalPosition[]{RecastGoal.x, RecastGoal.y, RecastGoal.z};
+        // 각 입력점 주변에서 후보 폴리곤을 찾을 박스의 축별 반폭을 지정합니다.
         const float Extents[]{mHorizontalExtent, mVerticalExtent, mHorizontalExtent};
         const dtQueryFilter Filter{};
         dtPolyRef StartRef{};
@@ -177,14 +180,17 @@ namespace Engine {
         float ProjectedStart[3]{};
         float ProjectedGoal[3]{};
 
+        // 출발점 근처의 폴리곤 참조와 그 폴리곤 위에 투영된 위치를 함께 얻습니다.
         if (dtStatusFailed(mQuery->findNearestPoly(StartPosition, Extents, &Filter, &StartRef, ProjectedStart))) {
             return {Engine::ENavigationPathStatus::Failed};
         }
 
+        // Detour가 반환한 폴리곤 참조와 투영점까지의 축별 거리를 확인합니다.
         if (StartRef == 0 || !IsWithinProjectionExtent(StartPosition, ProjectedStart, Extents)) {
             return {Engine::ENavigationPathStatus::StartOutsideNavMesh};
         }
 
+        // 목표점도 같은 방식으로 투영해 경로 탐색에 쓸 끝 폴리곤과 위치를 확보합니다.
         if (dtStatusFailed(mQuery->findNearestPoly(GoalPosition, Extents, &Filter, &GoalRef, ProjectedGoal))) {
             return {Engine::ENavigationPathStatus::Failed};
         }
@@ -193,11 +199,13 @@ namespace Engine {
             return {Engine::ENavigationPathStatus::GoalOutsideNavMesh};
         }
 
+        // Corridor에는 출발 폴리곤부터 통과할 폴리곤의 참조가 순서대로 들어갑니다.
         Core::TArray<dtPolyRef> Corridor{};
         Corridor.resize(mMaxQueryNodes);
         int CorridorCount{};
         const dtStatus PathStatus{mQuery->findPath(StartRef, GoalRef, ProjectedStart, ProjectedGoal, &Filter, Corridor.data(), &CorridorCount, mMaxQueryNodes)};
 
+        // 탐색 노드나 폴리곤 결과 버퍼가 부족하면 QueryLimitExceeded를 반환합니다.
         if (IsQueryLimitExceeded(PathStatus)) {
             return {Engine::ENavigationPathStatus::QueryLimitExceeded};
         }
@@ -206,22 +214,27 @@ namespace Engine {
             return {Engine::ENavigationPathStatus::Failed};
         }
 
+        // 탐색 결과에 폴리곤 경로가 비어 있으면 도달 불가로 처리합니다.
         if (CorridorCount == 0) {
             return {Engine::ENavigationPathStatus::Unreachable};
         }
 
+        // Detour의 부분 결과 플래그가 있거나 마지막 폴리곤이 목표와 다르면 부분 경로입니다.
         const dtPolyRef LastPolygon{Corridor[CorridorCount - 1]};
         const bool IsPartial{dtStatusDetail(PathStatus, DT_PARTIAL_RESULT) || LastPolygon != GoalRef};
         float ClosestGoal[3]{};
 
+        // 부분 경로의 끝점은 투영된 목표를 도달 가능한 마지막 폴리곤에 다시 투영해 구합니다.
         if (IsPartial && dtStatusFailed(mQuery->closestPointOnPoly(LastPolygon, ProjectedGoal, ClosestGoal, nullptr))) {
             return {Engine::ENavigationPathStatus::Failed};
         }
 
+        // 경유점 개수에 여유를 두고, 각 점의 XYZ를 담을 공간을 할당합니다.
         const int MaxPoints{CorridorCount + 2};
         Core::TArray<float> StraightPath{};
         StraightPath.resize(static_cast<size_t>(MaxPoints) * 3);
         int PointCount{};
+        // 인접한 폴리곤 사이의 통과 경계를 따라 직선으로 갈 수 있는 구간과 방향 전환점을 구합니다.
         const dtStatus StraightStatus{mQuery->findStraightPath(ProjectedStart, IsPartial ? ClosestGoal : ProjectedGoal, Corridor.data(), CorridorCount, StraightPath.data(), nullptr, nullptr, &PointCount, MaxPoints)};
 
         if (IsQueryLimitExceeded(StraightStatus)) {
@@ -232,6 +245,7 @@ namespace Engine {
             return {Engine::ENavigationPathStatus::Failed};
         }
 
+        // 완전 경로와 부분 경로의 상태를 기록하고, 경유점을 Macaw 월드 좌표로 되돌립니다.
         Engine::FNavigationPath Result{IsPartial ? Engine::ENavigationPathStatus::Partial : Engine::ENavigationPathStatus::Complete};
         Result.mPoints.reserve(PointCount);
 

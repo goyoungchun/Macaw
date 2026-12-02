@@ -96,6 +96,8 @@ namespace Engine {
 
 		UPROPERTY(Edit, Serialize, Category = "Character Movement", Getter = GetRotationRateYaw, Setter = SetRotationRateYaw)
 		float mRotationRateYaw{540.0f};
+
+		FVector mWalkingFloorNormal{0.0f, 0.0f, 1.0f};
 	};
 
 }

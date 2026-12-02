@@ -69,12 +69,25 @@ namespace {
             constexpr std::string_view CoverageInput{"float2 MacawCoveragePosition : TEXCOORD15"};
             const Index_t First{SkipSpaces(Code, Open + 1)};
             const bool VoidParameter{Code.substr(First, 4) == "void" && SkipSpaces(Code, First + 4) == Close};
+            // FXC는 정점에서 전달하는 입력이 시스템에서 생성하는 픽셀 입력보다 앞에 있어야 합니다.
+            static const std::regex SystemGeneratedInput{
+                R"((^|,)[^,:]*:\s*SV_(IsFrontFace|PrimitiveID|SampleIndex|Coverage|InnerCoverage)\b)",
+                std::regex::icase,
+            };
+            const auto Parameters{Code.substr(First, Close - First)};
+            std::match_results<std::string_view::const_iterator> SystemInput{};
+            const Index_t InsertAt{
+                std::regex_search(Parameters.begin(), Parameters.end(), SystemInput, SystemGeneratedInput)
+                    ? First + static_cast<Index_t>(SystemInput.position()) : Close,
+            };
             Source.insert(Body + 1, " ApplyMacawPixelCoverage(MacawCoveragePosition); ");
 
             if (VoidParameter) {
                 Source.replace(First, 4, CoverageInput);
+            } else if (InsertAt == First) {
+                Source.insert(InsertAt, Core::FString{CoverageInput} + (First == Close ? "" : ", "));
             } else {
-                Source.insert(Close, First == Close ? Core::FString{CoverageInput} : ", " + Core::FString{CoverageInput});
+                Source.insert(InsertAt, ", " + Core::FString{CoverageInput});
             }
 
             // 홀 픽셀은 깊이와 스텐실도 기록하지 않아야 합니다.

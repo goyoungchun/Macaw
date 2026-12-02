@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "Asset/UMaterial.h"
 #include "FAssetEditorToolkit.h"
 #include "CoreUObject/TObjectRef.h"
 #include "Editor/FAssetPicker.h"
@@ -13,10 +14,6 @@
 #include "Viewer/FAssetViewer.h"
 #include "Viewer/FFlyCameraController.h"
 #include <memory>
-
-namespace Asset {
-    class UMaterial;
-}
 
 namespace Editor {
     class FEditorContext;
@@ -117,7 +114,17 @@ namespace Editor {
          */
         void DrawDetails();
 
+        void LoadLandscapeLayerDrafts();
+        void DrawLandscapeLayerDetails();
+
     private:
+        struct FLandscapeLayerDraft {
+            Core::FString mName{};
+            Core::FString mAlbedoTexturePath{};
+            Core::FString mNormalTexturePath{};
+            float mTilesPerMeter{1.0f};
+        };
+
         /**
          * @brief 편집 대상과 공유 서비스에 접근하는 에디터 컨텍스트의 비소유 주소입니다.
          */
@@ -142,6 +149,10 @@ namespace Editor {
          * @brief 머티리얼에 저장하지 않은 변경이 있는지 나타냅니다.
          */
         bool mMaterialDirty{};
+
+        Core::TStaticArray<FLandscapeLayerDraft, Asset::UMaterial::LandscapeLayerCount> mLandscapeLayerDrafts{};
+        bool mUseLandscapeLayers{};
+        bool mLandscapeLayersDirty{};
 
         /**
          * @brief 에셋 검색과 선택에 사용하는 공유 카탈로그입니다.

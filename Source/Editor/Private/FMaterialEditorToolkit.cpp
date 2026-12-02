@@ -20,7 +20,9 @@
 #include "Renderer/Renderer.h"
 #include "TGL/GraphEditor.h"
 #include "Viewer/FMeshViewerContent.h"
+#include <algorithm>
 #include <imgui.h>
+#include <algorithm>
 #include <utility>
 
 using namespace Editor;
@@ -33,6 +35,7 @@ FMaterialEditorToolkit::FMaterialEditorToolkit(FEditorContext* Context, const st
 	  mAssetCatalog{&Catalog},
 	  mThumbnails{&Thumbnails},
 	  mViewer{Context->GetRenderer(), Context->GetProject()->GetAssets(), true} {
+    LoadLandscapeLayerDrafts();
     GetTab().SetIcon(EEditorIcon::Material, IM_COL32(64, 192, 64, 255));
     FEditorToolkitHost& Host{GetToolkitHost()};
     Host.AddWidget("Preview", "Viewport", [this](float) {
@@ -65,10 +68,41 @@ void FMaterialEditorToolkit::UpdateEditor(float) {
 }
 
 bool FMaterialEditorToolkit::SaveMaterial() {
-    if (mEditingMaterial == nullptr || (mGraphDocument != nullptr && !ApplyGraph()) || !mContext->GetProject()->GetAssets()->SaveMaterial(GetAssetPath(), *mEditingMaterial, mMaterialError)) {
+    if (mEditingMaterial == nullptr) {
         return false;
     }
 
+    auto& Assets{*mContext->GetProject()->GetAssets()};
+    Core::TArray<Asset::FLandscapeMaterialLayer> PreviousLayers{};
+    if (mLandscapeLayersDirty) {
+        Core::TArray<Asset::FLandscapeMaterialLayer> Layers{};
+        if (mUseLandscapeLayers) {
+            Layers.reserve(mLandscapeLayerDrafts.size());
+            for (const auto& Draft : mLandscapeLayerDrafts) {
+                Layers.push_back({Core::FName{Draft.mName}, Draft.mAlbedoTexturePath, Draft.mNormalTexturePath, Draft.mTilesPerMeter});
+            }
+        }
+
+        // 작업 중인 레이어는 편집기에 유지하고 저장할 때 네 레이어를 함께 적용합니다.
+        PreviousLayers = mEditingMaterial->GetLandscapeLayers();
+        if (!mEditingMaterial->SetLandscapeLayers(std::move(Layers))) {
+            mMaterialError = "Landscape layers need distinct names, an albedo and normal texture for each layer, and positive tiling values.";
+            return false;
+        }
+    }
+
+    if ((mLandscapeLayersDirty && !mEditingMaterial->ResolveTexture(Assets, mMaterialError)) ||
+        (mGraphDocument != nullptr && !ApplyGraph()) ||
+        !Assets.SaveMaterial(GetAssetPath(), *mEditingMaterial, mMaterialError)) {
+        if (mLandscapeLayersDirty) {
+            mEditingMaterial->SetLandscapeLayers(std::move(PreviousLayers));
+            Core::FString RestoreError{};
+            mEditingMaterial->ResolveTexture(Assets, RestoreError);
+        }
+        return false;
+    }
+
+    mLandscapeLayersDirty = false;
     mMaterialDirty = false;
     NotifyChanged();
     mContext->AddLog("Saved " + Core::FilePath::ToUtf8(GetAssetPath()));
@@ -81,7 +115,14 @@ bool FMaterialEditorToolkit::ApplyGraph() {
         return true;
     }
 
-    if ((!mGraphPreviewCurrent && !CompileGraphPreview()) || !mContext->GetProject()->GetAssets()->ApplyMaterialSettings(*mEditingMaterial, *mGraphPreview, mMaterialError)) {
+    if (!mGraphPreviewCurrent && !CompileGraphPreview()) {
+        return false;
+    }
+
+    auto& Assets{*mContext->GetProject()->GetAssets()};
+    Uint32 ErrorExpression{};
+    if (!mEditingMaterial->SetMaterialGraph(mGraphPreview->GetMaterialGraph(), Assets, mMaterialError, ErrorExpression)) {
+        mGraphDocument->SetDiagnostic(ErrorExpression, mMaterialError);
         return false;
     }
 
@@ -155,7 +196,7 @@ void FMaterialEditorToolkit::ResetGraph() {
 
     if (const auto& Graph{mEditingMaterial->GetMaterialGraph()}) {
         mGraphDocument = std::make_unique<FMaterialGraphDocument>(*Graph);
-        mGraphEditor = std::make_unique<TGL::FGraphEditor>();
+        mGraphEditor = std::make_unique<TGL::FGraphEditor>(TGL::Canvas::EPinHoverStyle::Row);
         mGraphNeedsPreview = true;
     }
 
@@ -196,7 +237,7 @@ void FMaterialEditorToolkit::DrawGraph() {
             Asset::FMaterialGraph Graph{};
             Graph.mTwoSided = mEditingMaterial->IsTwoSided();
             mGraphDocument = std::make_unique<FMaterialGraphDocument>(Graph);
-            mGraphEditor = std::make_unique<TGL::FGraphEditor>();
+            mGraphEditor = std::make_unique<TGL::FGraphEditor>(TGL::Canvas::EPinHoverStyle::Row);
             TrackGraphEdit({TGL::EEditStatus::Applied});
         }
 
@@ -236,8 +277,24 @@ void FMaterialEditorToolkit::DrawGraph() {
         ImGui::TextWrapped("%s", mMaterialError.c_str());
     }
 
-    const TGL::FGraphEvents Events{mGraphEditor->Draw("MaterialGraph", *mGraphDocument, *mGraphDocument, CanEdit ? mGraphDocument.get() : nullptr)};
+    const auto ResolvePreview{[this](const TGL::FNodeView& Node) -> std::optional<TGL::FGraphEditor::FNodePreview> {
+        const auto Property{std::ranges::find(Node.mProperties, "Texture", &TGL::FPropertyView::mKey)};
+        if (Property == Node.mProperties.end()) {
+            return std::nullopt;
+        }
 
+        const auto& Reference{std::get<std::string>(Property->mValue)};
+        Core::FGuid Guid{Core::FGuid::Null()};
+        if (!Core::FGuid::Parse(Reference, Guid)) {
+            return TGL::FGraphEditor::FNodePreview{ImTextureID_Invalid, "No Texture"};
+        }
+
+        void* Thumbnail{mThumbnails->GetTextureThumbnail(Guid)};
+        const ImTextureID Texture{Thumbnail != nullptr ? static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(Thumbnail)) : ImTextureID_Invalid};
+        return TGL::FGraphEditor::FNodePreview{Texture, "No Preview"};
+    }};
+
+    const TGL::FGraphEvents Events{mGraphEditor->Draw("MaterialGraph", *mGraphDocument, *mGraphDocument, CanEdit ? mGraphDocument.get() : nullptr, {}, {}, true, ResolvePreview)};
     if (Events.mEdit) {
         TrackGraphEdit(*Events.mEdit);
     }
@@ -245,7 +302,8 @@ void FMaterialEditorToolkit::DrawGraph() {
 
 void FMaterialEditorToolkit::DrawGraphDetails() {
     const TGL::FEditResult Edit{mGraphEditor->DrawDetails(*mGraphDocument, mContext->CanEditWorld() ? mGraphDocument.get() : nullptr, [this](const TGL::FPropertyView& Property, TGL::FPropertyValue& Value) {
-        if (Property.mCustomEditor != "Texture") {
+        const bool TextureObject{Property.mCustomEditor == "Texture Object"};
+        if (!TextureObject && Property.mCustomEditor != "Texture") {
             return false;
         }
 
@@ -269,7 +327,8 @@ void FMaterialEditorToolkit::DrawGraphDetails() {
 
         Core::FString Path{mGraphTexturePath};
 
-        if (!mAssetPicker.Draw(*mAssetCatalog, *mThumbnails, "Graph Texture", Path, Asset::EAssetType::Texture, {}, "White (Default)", {}, false)) {
+        const char* EmptyLabel{TextureObject || Property.mReadOnly ? "None" : "White (Default)"};
+        if (!mAssetPicker.Draw(*mAssetCatalog, *mThumbnails, "Graph Texture", Path, Asset::EAssetType::Texture, {}, EmptyLabel, {}, false)) {
             return false;
         }
 
@@ -331,6 +390,7 @@ bool FMaterialEditorToolkit::ReloadMaterial() {
         return false;
     }
 
+    LoadLandscapeLayerDrafts();
     mMaterialDirty = false;
     ResetGraph();
 
@@ -612,9 +672,63 @@ void FMaterialEditorToolkit::DrawDetails() {
         mMaterialDirty = true;
     }
 
+    DrawLandscapeLayerDetails();
     ImGui::EndDisabled();
 
     if (!mMaterialError.empty()) {
         ImGui::TextWrapped("%s", mMaterialError.c_str());
     }
+}
+
+void FMaterialEditorToolkit::LoadLandscapeLayerDrafts() {
+    if (mEditingMaterial == nullptr) {
+        return;
+    }
+
+    constexpr Core::TStaticArray<const char*, Asset::UMaterial::LandscapeLayerCount> DefaultNames{
+        "Grass", "Dirt", "Rock", "Sand",
+    };
+    const auto& Layers{mEditingMaterial->GetLandscapeLayers()};
+
+    mUseLandscapeLayers = !Layers.empty();
+    mLandscapeLayersDirty = false;
+    for (Index_t Index{}; Index < mLandscapeLayerDrafts.size(); ++Index) {
+        auto& Draft{mLandscapeLayerDrafts[Index]};
+        if (mUseLandscapeLayers) {
+            const auto& Layer{Layers[Index]};
+            Draft = {Layer.mLayerName.ToString(), Layer.mAlbedoTexturePath, Layer.mNormalTexturePath, Layer.mTilesPerMeter};
+        } else {
+            Draft = {DefaultNames[Index]};
+        }
+    }
+}
+
+void FMaterialEditorToolkit::DrawLandscapeLayerDetails() {
+    if (!ImGui::CollapsingHeader("Landscape Layers")) {
+        return;
+    }
+
+    bool Changed{ImGui::Checkbox("Use Landscape Layers", &mUseLandscapeLayers)};
+    if (mUseLandscapeLayers) {
+        for (Index_t Index{}; Index < mLandscapeLayerDrafts.size(); ++Index) {
+            auto& Layer{mLandscapeLayerDrafts[Index]};
+            ImGui::PushID(static_cast<int>(Index));
+            if (ImGui::TreeNode("Landscape Layer", "%s", Layer.mName.empty() ? "Unnamed Layer" : Layer.mName.c_str())) {
+                Core::TArray<char> NameBuffer(std::max<std::size_t>(256, Layer.mName.size() + 1));
+                std::copy(Layer.mName.begin(), Layer.mName.end(), NameBuffer.begin());
+                if (ImGui::InputText("Layer Name", NameBuffer.data(), NameBuffer.size())) {
+                    Layer.mName = NameBuffer.data();
+                    Changed = true;
+                }
+                Changed |= mAssetPicker.Draw(*mAssetCatalog, *mThumbnails, "Albedo", Layer.mAlbedoTexturePath, Asset::EAssetType::Texture);
+                Changed |= mAssetPicker.Draw(*mAssetCatalog, *mThumbnails, "Normal", Layer.mNormalTexturePath, Asset::EAssetType::Texture);
+                Changed |= ImGui::InputFloat("Tiles per Meter", &Layer.mTilesPerMeter);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+    }
+
+    mLandscapeLayersDirty |= Changed;
+    mMaterialDirty |= Changed;
 }

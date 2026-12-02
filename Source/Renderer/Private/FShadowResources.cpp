@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 using namespace Core::Literals;
@@ -154,15 +155,38 @@ namespace Renderer {
         const float CenterY{std::round(LightCenter.y / Texel) * Texel};
         float MinimumZ{LightCenter.z - Radius};
         float MaximumZ{LightCenter.z + Radius};
+		const float CascadeMinX{CenterX - Radius};
+		const float CascadeMaxX{CenterX + Radius};
+		const float CascadeMinY{CenterY - Radius};
+		const float CascadeMaxY{CenterY + Radius};
 
         for (const FBox& Bounds : CasterBounds) {
+			float BoundsMinX{std::numeric_limits<float>::max()};
+			float BoundsMaxX{std::numeric_limits<float>::lowest()};
+			float BoundsMinY{std::numeric_limits<float>::max()};
+			float BoundsMaxY{std::numeric_limits<float>::lowest()};
+			float BoundsMinZ{std::numeric_limits<float>::max()};
+			float BoundsMaxZ{std::numeric_limits<float>::lowest()};
+
             for (Index_t Corner{}; Corner < 8; ++Corner) {
                 const FVector Point{(Corner & 1) ? Bounds.mMaximum.x : Bounds.mMinimum.x, (Corner & 2) ? Bounds.mMaximum.y : Bounds.mMinimum.y, (Corner & 4) ? Bounds.mMaximum.z : Bounds.mMinimum.z};
                 const FVector4 LightPoint{FVector4{Point, 1.0f} * Rotation};
 
-                MinimumZ = std::min(MinimumZ, LightPoint.z - (0.1_m).GetBase());
-                MaximumZ = std::max(MaximumZ, LightPoint.z + (0.1_m).GetBase());
+				BoundsMinX = std::min(BoundsMinX, LightPoint.x);
+				BoundsMaxX = std::max(BoundsMaxX, LightPoint.x);
+				BoundsMinY = std::min(BoundsMinY, LightPoint.y);
+				BoundsMaxY = std::max(BoundsMaxY, LightPoint.y);
+				BoundsMinZ = std::min(BoundsMinZ, LightPoint.z);
+				BoundsMaxZ = std::max(BoundsMaxZ, LightPoint.z);
             }
+
+			// 현재 캐스케이드 평면 영역과 겹치는 캐스터만 깊이 범위에 포함해 원거리 지형에 의한 정밀도 저하를 방지
+			if (BoundsMaxX < CascadeMinX || BoundsMinX > CascadeMaxX || BoundsMaxY < CascadeMinY || BoundsMinY > CascadeMaxY) {
+				continue;
+			}
+
+			MinimumZ = std::min(MinimumZ, BoundsMinZ - (0.1_m).GetBase());
+			MaximumZ = std::max(MaximumZ, BoundsMaxZ + (0.1_m).GetBase());
         }
 
         FMatrix Projection{FMatrix::Orthographic(2.0f * Radius, 2.0f * Radius, MinimumZ, MaximumZ)};

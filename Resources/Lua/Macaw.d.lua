@@ -299,6 +299,12 @@ function Component:SetVehicleDrivable(Drivable) end
 ---@return boolean
 function Component:SetPhysicsVelocity(Linear, Angular) end
 
+function Component:GetPhysicsVelocity() end
+
+function Component:GetWorldBounds() end
+
+function Component:SetStaticMeshCollisionEnabled(Enabled) end
+
 function Component:AddForce(Force) end
 
 ---@class MacawActor
@@ -385,6 +391,12 @@ World = {}
 ---@param Name string
 ---@return MacawActor?
 function World.FindActor(Name) end
+
+function World.SpawnStaticMesh(Name, MeshPath, Transform, CollisionEnabled) end
+
+function World.DestroyActor(Value) end
+
+function World.FindReachableNavigationPoint(Start, Goal) end
 
 ---@param Origin MacawVector
 ---@param Direction MacawVector

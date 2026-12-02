@@ -32,6 +32,35 @@ namespace {
         return Operation.mWidth == 1 ? Result : TypeName(Operation.mWidth) + "(" + Result + ")";
     }
 
+    Core::FString TextureSample(const FMaterialGraphOperation& Operation) {
+        const Core::FString Texture{std::format("GraphTexture{}", Operation.mArgument)};
+        const Core::FString Sampler{Operation.mSamplerSource == EMaterialSamplerSource::Wrap ? "MaterialSampler" : Operation.mSamplerSource == EMaterialSamplerSource::Clamp ? "GraphClampSampler" : std::format("GraphSampler{}", Operation.mArgument)};
+        const Core::FString UV{ValueName(Operation.mA)};
+        Core::FString Sample{};
+
+        switch (Operation.mMipMode) {
+        case EMaterialMipMode::Automatic:
+            Sample = std::format("{}.Sample({}, {})", Texture, Sampler, UV);
+            break;
+        case EMaterialMipMode::Level:
+        case EMaterialMipMode::Bias:
+            Sample = std::format("{}.{}({}, {}, {})", Texture, Operation.mMipMode == EMaterialMipMode::Level ? "SampleLevel" : "SampleBias", Sampler, UV, ValueName(Operation.mB));
+            break;
+        case EMaterialMipMode::Derivative: {
+            const Core::FString DDX{Operation.mB != 0 ? ValueName(Operation.mB) : std::format("ddx({})", UV)};
+            const Core::FString DDY{Operation.mC != 0 ? ValueName(Operation.mC) : std::format("ddy({})", UV)};
+            Sample = std::format("{}.SampleGrad({}, {}, {}, {})", Texture, Sampler, UV, DDX, DDY);
+            break;
+        }
+        }
+
+        if (Operation.mSamplerType == EMaterialSamplerType::Normal) {
+            return "UnpackGraphNormal(" + Sample + ")";
+        }
+
+        return Operation.mSamplerType == EMaterialSamplerType::Grayscale ? Sample + ".rrra" : Sample;
+    }
+
     Core::FString Emit(const FMaterialGraphProgram& Program, const FMaterialGraphOperation& Operation) {
         switch (Operation.mType) {
         case EMaterialExpression::Constant:
@@ -43,7 +72,7 @@ namespace {
         case EMaterialExpression::TextureCoordinate:
             return "Input.mUV";
         case EMaterialExpression::TextureSample:
-            return std::format("GraphTexture{}.Sample(MaterialSampler, {})", Operation.mArgument, ValueName(Operation.mA));
+            return TextureSample(Operation);
         case EMaterialExpression::Add:
             return ValueName(Operation.mA) + " + " + ValueName(Operation.mB);
         case EMaterialExpression::Multiply:
@@ -64,6 +93,8 @@ namespace {
 
             return ValueName(Operation.mA) + "." + Swizzle;
         }
+        case EMaterialExpression::TextureObject:
+            break;
         }
 
         return {};
@@ -85,6 +116,12 @@ Core::FString Renderer::MaterialGraphShader::Generate(const FMaterialGraphProgra
 
     for (Index_t Index{}; Index < Program.mTextures.size(); ++Index) {
         Source += std::format("Texture2D GraphTexture{} : register(t{});\n", Index, FMaterialGraph::TextureSlot + Index);
+        Source += std::format("SamplerState GraphSampler{} : register(s{});\n", Index, FMaterialGraph::TextureSamplerSlot + Index);
+    }
+
+    if (!Program.mTextures.empty()) {
+        Source += std::format("SamplerState GraphClampSampler : register(s{});\n", FMaterialGraph::ClampSamplerSlot);
+        Source += "float4 UnpackGraphNormal(float4 Sample) { float2 XY = Sample.xy * 2.0f - 1.0f; return float4(normalize(float3(XY, sqrt(saturate(1.0f - dot(XY, XY))))), Sample.a); }\n";
     }
 
     Source += std::format("void EvaluateMaterialGraph(FPixelInput Input, out float3 Base, out float3 Emissive) {{\n#line {} \"MaterialGraph\"\n", FirstOperationLine);

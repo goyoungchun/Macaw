@@ -41,14 +41,15 @@ namespace TGL {
          * @param Input 입력 핀 표시 이름입니다.
          * @param Output 출력 핀 표시 이름이며 없으면 nullptr입니다.
          */
-        void FitPins(const char* Input, const char* Output = nullptr);
+        void FitPins(const char* Input, const char* Output = nullptr, const char* DefaultValue = nullptr);
 
         /**
          * @brief 속성 이름·값 열의 최대 너비를 갱신합니다.
          * @param Label UI 항목의 표시 이름입니다.
          * @param Value 표시·비교하거나 적용할 값입니다.
          */
-        void FitProperty(const char* Label, const char* Value);
+        void FitProperty(const char* Label, const char* Value, float ValuePadding = 0.0f);
+        void FitColumns(float InputMinimum, float OutputMinimum);
 
         /**
          * @brief 노드를 시작합니다.
@@ -73,7 +74,7 @@ namespace TGL {
          * @param[in] Connected 연결되어 있으면 아이콘을 채웁니다.
          * @param[in] Color 핀 아이콘 색입니다.
          */
-        void InputPin(TGL::Canvas::PinId Id, const char* Label, bool Connected, const ImVec4& Color);
+        void InputPin(TGL::Canvas::PinId Id, const char* Label, bool Connected, const ImVec4& Color, const char* DefaultValue = nullptr, bool Transition = false);
 
         /**
          * @brief 오른쪽 가장자리에 출력 핀을 그립니다.
@@ -83,7 +84,7 @@ namespace TGL {
          * @param[in] Color 핀 아이콘 색입니다.
          * @param[in] SameLine 바로 앞 입력 핀과 같은 줄에 놓으려면 true입니다.
          */
-        void OutputPin(TGL::Canvas::PinId Id, const char* Label, bool Connected, const ImVec4& Color, bool SameLine);
+        void OutputPin(TGL::Canvas::PinId Id, const char* Label, bool Connected, const ImVec4& Color, bool SameLine, bool Transition = false);
 
         /**
          * @brief 핀 행과 본문 사이에 여백을 둡니다.
@@ -109,6 +110,9 @@ namespace TGL {
          * @param Label 노드 본문에 표시할 속성 이름입니다.
          */
         void BeginPropertyInput(const char* Label) const;
+
+        void DrawPreview(ImTextureID Texture, const char* Placeholder, float Size, bool AlignRight) const;
+        void DrawAdvancedOptions(bool& Open) const;
 
         /**
          * @brief 노드를 끝내고 헤더 배경을 그립니다.
@@ -136,13 +140,15 @@ namespace TGL {
 
     private:
 
+        ImVec2 BeginPinRow(TGL::Canvas::PinId Id, TGL::Canvas::PinKind Kind, float Width) const;
+
         /**
          * @brief 핀 아이콘 자리를 차지하고, 핀 위치와 링크 시작점을 아이콘으로 지정한 뒤 아이콘을 그립니다.
          * @param[in] Kind 핀의 입력 또는 출력 방향입니다.
          * @param[in] Connected 연결되어 있으면 아이콘을 채웁니다.
          * @param[in] Color 아이콘 색입니다.
          */
-        void PinIcon(TGL::Canvas::PinKind Kind, bool Connected, const ImVec4& Color);
+        void PinIcon(ImVec2 Anchor, TGL::Canvas::PinKind Kind, bool Connected, const ImVec4& Color, bool Transition) const;
 
     private:
 
@@ -160,6 +166,9 @@ namespace TGL {
          * @brief 속성 값 열의 계산된 픽셀 너비입니다.
          */
         float mValueWidth{};
+        float mInputWidth{};
+        float mOutputWidth{};
+        float mOutputSpace{};
 
         /**
          * @brief 노드 내용이 시작하는 캔버스 X 위치입니다.

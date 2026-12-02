@@ -97,12 +97,14 @@ namespace Engine {
         std::set<std::pair<int, int>> Tiles{};
 
         // Recast 좌표계에서 타일 후보를 수집합니다. 
+        // 여러개의 바운드가 하나의 타일 영역을 포함하는 경우 한번만 빌드되도록 합니다. 
         if (!CollectTiles(RecastBounds, Settings.mTileWorldSize, Tiles)) {
             Error = "NavMesh bounds exceed the Detour tile coordinate or tile count limits.";
 
             return false;
         }
 
+		// Collect Tiles 가 XY 의 타일 정보를 수집했으므로, 높이 정보를 기반으로 NavMesh 의 높이 범위를 설정합니다.
         auto& Config{Settings.mConfig};
         Config.bmin[1] = std::floor(MinHeight / Config.ch) * Config.ch - Config.ch;
         Config.bmax[1] = std::ceil(MaxHeight / Config.ch) * Config.ch + static_cast<float>(Config.walkableHeight + 1) * Config.ch;
@@ -114,6 +116,7 @@ namespace Engine {
             return false;
         }
 
+        
         Core::TArray<FRecastGeometry> Geometry{};
         Core::TArray<FRecastHeightField> HeightFields{};
 
@@ -130,8 +133,11 @@ namespace Engine {
         Params.orig[1] = Config.bmin[1];
         Params.tileWidth = Settings.mTileWorldSize;
         Params.tileHeight = Settings.mTileWorldSize;
-        Params.maxTiles = 1 << TileBits;
-        Params.maxPolys = 1 << (TileAndPolyBits - TileBits);
+        Params.maxTiles = 1 << TileBits; // 최대 타일 개수. 
+        Params.maxPolys = 1 << (TileAndPolyBits - TileBits); // 타일 안의 폴리곤 개수. 
+        // Detour NavMesh 는 22비트를 나눠서 타일 인덱스와 폴리곤 인덱스를 사용함. 
+        // 따라서 타일/인덱스 에 몇비트를 각각 할당하느냐에 따라 타일/폴리곤 최대 개수가 정해짐. 
+        // 현재 우리는 타일 개수를 우선하여 타일 개수에 맞게 비트를 할당하고, 남은 비트에 폴리곤 개수를 할당하도록 설정함. 
 
         if (Mesh == nullptr || dtStatusFailed(Mesh->init(&Params))) {
             Error = "Could not initialize the Detour navigation mesh.";
@@ -143,6 +149,7 @@ namespace Engine {
 
         for (const auto& [X, Y] : Tiles) {
 			// Recast 좌표계에서 타일을 생성합니다.
+			// 이 안에서 Recast 좌표계에서 충돌 지오메트리를 기반으로 타일을 생성하고, Detour NavMesh 에 추가합니다.
             if (!FRecastTileGenerator::Build(Settings, RecastBounds, Geometry, HeightFields, X, Y, *Mesh, Error)) {
                 Error = "NavMesh tile (" + std::to_string(X) + ", " + std::to_string(Y) + "): " + Error;
 
@@ -255,10 +262,12 @@ namespace Engine {
             for (const auto& Component : Actor->GetComponents()) {
                 const auto* Primitive{CoreUObject::Cast<Engine::UPrimitiveComponent>(Component.get())};
 
+                // primitive 가 아니면 패스
                 if (Primitive == nullptr || !Primitive->IsRegistered() || Primitive->IsSimulatingPhysics()) {
                     continue;
                 }
 
+                // 바디가 있고 충돌이 켜져 있는지 확인. 
                 const auto& Body{Primitive->GetBodyInstance()};
 
                 if (!Body.IsQueryCollisionEnabled() || Body.GetCollisionResponse() != PhysicsRuntime::ECollisionResponse::Block) {
@@ -274,6 +283,8 @@ namespace Engine {
                 const auto& Shapes{Setup->GetAggGeom()};
                 const auto& Transform{Primitive->GetTransform()};
 
+				// 지형 전체를 감싸는 Box 하나와 지형 충돌 참조를 저장합니다. 
+                // 이걸 나중에 타일 빌드 시에 사용하여 Navmesh 를 빌드합니다. 
                 if (const auto* HeightField{Setup->GetHeightField()}; HeightField != nullptr && !AppendHeightField(*HeightField, Transform.ToMatrix(), HeightFields)) {
                     Error = "Invalid heightfield collision on " + Actor->GetName() + ".";
 
@@ -491,6 +502,7 @@ namespace Engine {
     }
 
     bool FRecastNavMeshGenerator::FRecastTileGenerator::Build(const FRecastBuildSettings& Settings, const Core::TArray<FBox>& Bounds, const Core::TArray<FRecastGeometry>& Geometry, const Core::TArray<FRecastHeightField>& HeightFields, int TileX, int TileY, dtNavMesh& NavMesh, Core::FString& Error) {
+        // 타일 경계 너머의 지형과 장애물도 보행 판정에 반영하도록 수평 범위에 패딩을 붙입니다.
         rcConfig Config{Settings.mConfig};
         const float Padding{static_cast<float>(Config.borderSize) * Config.cs};
         Config.bmin[0] = static_cast<float>(TileX) * Settings.mTileWorldSize - Padding;
@@ -498,6 +510,7 @@ namespace Engine {
         Config.bmax[0] = static_cast<float>(static_cast<double>(TileX) + 1.0) * Settings.mTileWorldSize + Padding;
         Config.bmax[2] = static_cast<float>(static_cast<double>(TileY) + 1.0) * Settings.mTileWorldSize + Padding;
 
+        // 패딩을 포함한 타일 범위와 겹치는 충돌 도형과 Landscape 높이필드만 고릅니다.
         Core::TArray<const FRecastGeometry*> Input{};
 
         for (const auto& Shape : Geometry) {
@@ -513,10 +526,12 @@ namespace Engine {
             }
         }
 
+        // 충돌 입력이 없는 영역은 빈 타일로 처리하고 다음 타일로 넘어갑니다.
         if (Input.empty() && HeightFieldInput.empty()) {
             return true;
         }
 
+        // 보행 표면이 허용 범위 안에 있는지 검사할 때 쓸 NavMesh Bounds Volume을 모읍니다.
         Core::TArray<FBox> TileBounds{};
 
         for (const auto& Box : Bounds) {
@@ -525,6 +540,7 @@ namespace Engine {
             }
         }
 
+        // Solid는 수평 격자 칸마다 충돌 삼각형이 차지하는 수직 구간(span)을 저장합니다.
         rcContext Context{false};
         const std::unique_ptr<rcHeightfield, decltype(&rcFreeHeightField)> Solid{rcAllocHeightfield(), rcFreeHeightField};
 
@@ -534,6 +550,7 @@ namespace Engine {
             return false;
         }
 
+        // 일반 충돌 도형과 타일 주변의 Landscape 삼각형을 같은 Solid에 기록합니다.
         Core::TArray<unsigned char> Areas{};
 
         for (const auto* Shape : Input) {
@@ -552,12 +569,16 @@ namespace Engine {
             }
         }
 
+        // 허용 단차 안의 낮은 장애물 표면은 보행 후보로 표시합니다.
+        // 큰 낙차가 있거나 머리 위 공간이 부족한 표면은 보행 후보에서 제외합니다.
         rcFilterLowHangingWalkableObstacles(&Context, Config.walkableClimb, *Solid);
         rcFilterLedgeSpans(&Context, Config.walkableHeight, Config.walkableClimb, *Solid);
         rcFilterWalkableLowHeightSpans(&Context, Config.walkableHeight, *Solid);
 
+        // 남은 보행 표면과 인접 셀 사이의 연결을 Compact에 저장합니다.
         const std::unique_ptr<rcCompactHeightfield, decltype(&rcFreeCompactHeightfield)> Compact{rcAllocCompactHeightfield(), rcFreeCompactHeightfield};
 
+        // 
         if (Compact == nullptr || !rcBuildCompactHeightfield(&Context, Config.walkableHeight, Config.walkableClimb, *Solid, *Compact)) {
             Error = "Could not compact the Recast heightfield.";
 
@@ -568,14 +589,17 @@ namespace Engine {
             return true;
         }
 
+        // Bounds Volume 밖에 있거나 바로 위가 충돌 도형 내부인 표면을 제외합니다.
         FilterWalkableSpans(*Compact, TileBounds, Input);
 
+        // 벽과 장애물 경계에서 에이전트 반지름만큼 거리를 둔 뒤, 남은 표면을 보행 영역으로 묶습니다.
         if (!rcErodeWalkableArea(&Context, Config.walkableRadius, *Compact) || !rcBuildRegionsMonotone(&Context, *Compact, Config.borderSize, Config.minRegionArea, Config.mergeRegionArea)) {
             Error = "Could not erode or partition the walkable areas.";
 
             return false;
         }
 
+        // 보행 영역의 윤곽선을 추출하고 결과 범위에서 타일 패딩을 걷어냅니다.
         const std::unique_ptr<rcContourSet, decltype(&rcFreeContourSet)> Contours{rcAllocContourSet(), rcFreeContourSet};
 
         if (Contours == nullptr || !rcBuildContours(&Context, *Compact, Config.maxSimplificationError, Config.maxEdgeLen, *Contours)) {
@@ -588,6 +612,7 @@ namespace Engine {
             return true;
         }
 
+        // 윤곽선 안을 경로 탐색에 사용할 폴리곤으로 나눕니다.
         const std::unique_ptr<rcPolyMesh, decltype(&rcFreePolyMesh)> Polygons{rcAllocPolyMesh(), rcFreePolyMesh};
 
         if (Polygons == nullptr || !rcBuildPolyMesh(&Context, *Contours, Config.maxVertsPerPoly, *Polygons)) {
@@ -606,6 +631,7 @@ namespace Engine {
             return false;
         }
 
+        // 폴리곤 내부의 지형 높이를 더 세밀하게 표현하는 삼각형을 만듭니다.
         const std::unique_ptr<rcPolyMeshDetail, decltype(&rcFreePolyMeshDetail)> Detail{rcAllocPolyMeshDetail(), rcFreePolyMeshDetail};
 
         if (Detail == nullptr || !rcBuildPolyMeshDetail(&Context, *Polygons, *Compact, Config.detailSampleDist, Config.detailSampleMaxError, *Detail)) {
@@ -619,6 +645,7 @@ namespace Engine {
             Polygons->flags[Index] = 1;
         }
 
+        // 폴리곤과 디테일 메시를 Detour 타일 바이너리로 변환할 입력을 구성합니다.
         dtNavMeshCreateParams Params{};
         Params.verts = Polygons->verts;
         Params.vertCount = Polygons->nverts;
@@ -660,6 +687,7 @@ namespace Engine {
             return false;
         }
 
+        // 등록에 성공하면 DT_TILE_FREE_DATA에 따라 Detour가 타일 버퍼를 해제합니다.
         TileData.release();
 
         return true;

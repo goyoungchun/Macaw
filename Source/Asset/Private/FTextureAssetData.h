@@ -79,6 +79,8 @@ namespace Asset {
          */
         Core::FString mImageData{};
         Core::FString mEditorLayerData{};
+        Uint32 mAddressU{};
+        Uint32 mAddressV{};
     };
 
 }

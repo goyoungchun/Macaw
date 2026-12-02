@@ -2,7 +2,11 @@
 #include "Engine/Landscape/ULandscapeSubsystem.h"
 #include "Engine/Landscape/FLandscapeComponentSceneProxy.h"
 #include "FLandscapeHeightmapSource.h"
+#include "FLandscapeSplatMapSource.h"
 
+#include "Asset/FAssetManager.h"
+#include "Asset/UMaterial.h"
+#include "Core/FilePath.h"
 #include "Core/Log/Log.h"
 #include "CoreUObject/Reflection/Cast.h"
 #include "CoreUObject/Reflection/NewObject.h"
@@ -84,6 +88,8 @@ namespace Engine {
             Sections.emplace_back(1, 1);
         }
 
+        // 재분할할 때 원본과 매핑을 다시 해석하고, 실패하면 기존 타일의 설정을 복원합니다.
+        auto PreviousSplatData{std::exchange(mSplatData, FSplatData{})};
         const auto ExistingProxies{ GetStreamingProxies() };
         Core::TArray<CoreUObject::TObjectRef<Engine::ALandscapeStreamingProxy>> NewProxies{};
         Engine::UWorld::FDispatchScope Dispatch{ World };
@@ -109,6 +115,7 @@ namespace Engine {
                 }
 
                 DestroyProxies(NewProxies);
+                mSplatData = std::move(PreviousSplatData);
                 Error = "Could not build Landscape region at tile (" + std::to_string(X) + ", " + std::to_string(Y) + ").";
 
                 return false;
@@ -124,6 +131,90 @@ namespace Engine {
         mHeightmapPath = std::move(Path);
         mHeightmapSource.reset();
         mHeightmapError.clear();
+    }
+
+    const Core::FString& ALandscape::GetLandscapeMaterialPath() const {
+        return mLandscapeMaterialPath;
+    }
+
+    const Core::FString& ALandscape::GetSplatMapPath() const {
+        return mSplatMapPath;
+    }
+
+    Core::TStaticArray<Core::FName, 4> ALandscape::GetSplatLayerNamesByChannel() const {
+        return {
+            Core::FName{mSplatLayerR},
+            Core::FName{mSplatLayerG},
+            Core::FName{mSplatLayerB},
+            Core::FName{mSplatLayerA},
+        };
+    }
+
+    void ALandscape::ResolveSplatData(Asset::FAssetManager& Assets) {
+        if (mSplatData.mResolved) {
+            return;
+        }
+
+        mSplatData.mResolved = true;
+        if (mLandscapeMaterialPath.empty() && mSplatMapPath.empty()) {
+            return;
+        }
+        if (mLandscapeMaterialPath.empty() || mSplatMapPath.empty()) {
+            MACAW_LOG(LogLandscape, Warning, "Landscape Splat needs both a material and a Splat Map.");
+            return;
+        }
+
+        Core::FString Error{};
+        auto* Material{Assets.LoadMaterial(Core::FilePath::FromUtf8(mLandscapeMaterialPath), Error)};
+        if (Material == nullptr) {
+            MACAW_LOG(LogLandscape, Warning, "Could not load Landscape material '{}': {}", mLandscapeMaterialPath, Error);
+            return;
+        }
+
+        const auto& Layers{Material->GetLandscapeLayers()};
+        const auto ChannelNames{GetSplatLayerNamesByChannel()};
+        if (Layers.size() != ChannelNames.size()) {
+            MACAW_LOG(LogLandscape, Warning, "Landscape material '{}' must define four Splat layers.", mLandscapeMaterialPath);
+            return;
+        }
+
+        // 머티리얼 레이어의 순서가 바뀌어도 이름에 해당하는 원본 채널을 사용합니다.
+        Core::TStaticArray<Uint32, LandscapeWeightmapChannelCount> Channels{};
+        for (Index_t LayerIndex{}; LayerIndex < Layers.size(); ++LayerIndex) {
+            const auto& Name{Layers[LayerIndex].mLayerName};
+            const auto Channel{std::ranges::find(ChannelNames, Name)};
+            if (Channel == ChannelNames.end()) {
+                MACAW_LOG(LogLandscape, Warning, "Landscape layer '{}' is missing from the Splat Map channel mapping.", Name.ToString());
+                return;
+            }
+
+            Channels[LayerIndex] = static_cast<Uint32>(Channel - ChannelNames.begin());
+        }
+
+        auto Source{Engine::FLandscapeSplatMapSource::Load(Assets, mSplatMapPath, Error)};
+        if (Source == nullptr) {
+            MACAW_LOG(LogLandscape, Warning, "Could not load Landscape Splat Map '{}': {}", mSplatMapPath, Error);
+            return;
+        }
+
+        mSplatData.mSource = std::move(Source);
+        mSplatData.mMaterial = CoreUObject::MakeObjectRef(Material);
+        mSplatData.mChannelsByMaterialLayer = Channels;
+    }
+
+    Engine::FLandscapeWeightmapData ALandscape::BakeComponentWeightmap(Asset::FAssetManager& Assets, Uint32 TileX, Uint32 TileY, Uint32 Quads, Uint64 TotalQuadsX, Uint64 TotalQuadsY) {
+        ResolveSplatData(Assets);
+        if (mSplatData.mSource == nullptr || mSplatData.mMaterial == nullptr) {
+            return {};
+        }
+
+        auto Texture{mSplatData.mSource->BakeWeightmap(TileX, TileY, Quads, TotalQuadsX, TotalQuadsY)};
+        if (Texture == nullptr) {
+            MACAW_LOG(LogLandscape, Warning, "Could not bake Landscape Weightmap for tile ({}, {}).", TileX, TileY);
+            return {};
+        }
+
+        return {std::move(Texture), mSplatData.mMaterial, mSplatData.mChannelsByMaterialLayer};
     }
 
     void ALandscape::SetFlipHeightmapY(bool Flip) {

@@ -583,7 +583,10 @@ FTextureEditorToolkit::FTextureEditorToolkit(FEditorContext* Context, const std:
 	: FAssetEditorToolkit{Path, Asset::EAssetType::Texture, "###Texture Preview:" + Core::FilePath::ToGenericUtf8(Path)},
 	  mContext{Context},
 	  mMessages{Messages},
-	  mPreviewTexture{Texture} {
+	  mPreviewTexture{Texture},
+	  mAddressU{Texture != nullptr ? static_cast<int>(Texture->GetAddressU()) : 0},
+	  mAddressV{Texture != nullptr ? static_cast<int>(Texture->GetAddressV()) : 0},
+	  mSamplerSRGB{Texture != nullptr && Texture->IsSRGB()} {
     GetTab().SetCanCloseHandler([this]() {
         return RequestTabClose();
     });
@@ -604,7 +607,7 @@ FTextureEditorToolkit::~FTextureEditorToolkit() {
 
 void FTextureEditorToolkit::UpdateEditor(float) {
     RefreshEditState();
-    GetTab().SetName(EditorStyle::TabIconPadding + Core::FilePath::ToUtf8(GetAssetPath().stem()) + (mDirty ? "*" : "") + "###Texture Preview:" + Core::FilePath::ToGenericUtf8(GetAssetPath()));
+    GetTab().SetName(EditorStyle::TabIconPadding + Core::FilePath::ToUtf8(GetAssetPath().stem()) + (mDirty || HasSamplerChanges() ? "*" : "") + "###Texture Preview:" + Core::FilePath::ToGenericUtf8(GetAssetPath()));
 
     if (mPreviewTexture == nullptr || !mPreviewTexture->HasResources()) {
         mPreviewTexture = nullptr;
@@ -785,7 +788,7 @@ void FTextureEditorToolkit::DrawCommands() {
     }
 
     PlaceItem(FrameWidth);
-    const bool CanSave{mDirty || mImageEditor->HasFloatingPaste()};
+    const bool CanSave{mDirty || HasSamplerChanges() || mImageEditor->HasFloatingPaste()};
     const bool Save{IconButton("Save Asset", EIcon::Save, false, CanSave, false, "Save asset (Ctrl+S)", 0.0f, EIconSelectionStyle::Icon)};
     if (CanSave && (Save || ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S))) {
         SaveTexture();
@@ -1748,6 +1751,16 @@ void FTextureEditorToolkit::DrawAssetProperties() {
         ImGui::Text("Storage  %s / %s", FormatName, mPreviewTexture->IsSRGB() ? "sRGB" : "Linear");
         ImGui::Text("Mip levels  %u", mPreviewTexture->GetMipLevels());
         ImGui::Text("GPU memory  %.2f MiB", static_cast<double>(mPreviewTexture->GetResourceBytes()) / (1024.0 * 1024.0));
+        ImGui::BeginDisabled(!mContext->CanEditWorld());
+        EditorStyle::DrawFieldLabel("Address U");
+        ImGui::Combo("##AddressU", &mAddressU, "Wrap\0Clamp\0Mirror\0");
+        EditorStyle::DrawFieldLabel("Address V");
+        ImGui::Combo("##AddressV", &mAddressV, "Wrap\0Clamp\0Mirror\0");
+        if (Format == ETextureFormat::RGBA8 || Format == ETextureFormat::BGRA8 || Format == ETextureFormat::BC7) {
+            EditorStyle::DrawFieldLabel("sRGB");
+            ImGui::Checkbox("##SamplerSRGB", &mSamplerSRGB);
+        }
+        ImGui::EndDisabled();
 
         int Width{};
         int Height{};
@@ -2022,6 +2035,9 @@ bool FTextureEditorToolkit::LoadTextureForEditing() {
     mArchivePath.clear();
     mArchiveIndex.reset();
     mArchiveEntries.clear();
+    mAddressU = static_cast<int>(mPreviewTexture->GetAddressU());
+    mAddressV = static_cast<int>(mPreviewTexture->GetAddressV());
+    mSamplerSRGB = mPreviewTexture->IsSRGB();
     mEditError.clear();
     return true;
 }
@@ -2055,13 +2071,76 @@ void FTextureEditorToolkit::RefreshEditState() {
     }
 }
 
+bool FTextureEditorToolkit::HasSamplerChanges() const {
+    return mPreviewTexture != nullptr && (mAddressU != static_cast<int>(mPreviewTexture->GetAddressU()) || mAddressV != static_cast<int>(mPreviewTexture->GetAddressV()) || mSamplerSRGB != mPreviewTexture->IsSRGB());
+}
+
+bool FTextureEditorToolkit::SaveAssetWithSampler(Asset::UTexture2D* Updated) {
+    std::unique_ptr<Asset::UTexture2D> ColorSpaceUpdate{};
+    ComPtr<ID3D11ShaderResourceView> Previous{};
+    if (mSamplerSRGB != mPreviewTexture->IsSRGB()) {
+        if (Updated == nullptr) {
+            ColorSpaceUpdate = CoreUObject::NewObject<Asset::UTexture2D>();
+            const auto& DDS{mPreviewTexture->GetDDSData()};
+            const bool Loaded{DDS.empty() ? ColorSpaceUpdate->SetPixels(mPreviewTexture->GetSizeX(), mPreviewTexture->GetSizeY(), mPreviewTexture->GetFormat(), mPreviewTexture->GetPixels()) : ColorSpaceUpdate->SetDDSData(DDS, mSamplerSRGB)};
+            if (!Loaded) {
+                mEditError = "Could not prepare texture data for the color space change.";
+                return false;
+            }
+
+            ColorSpaceUpdate->SetEditorLayerData(mPreviewTexture->GetEditorLayerData());
+            Updated = ColorSpaceUpdate.get();
+            Previous = mPreviewTexture->GetShaderResourceView();
+        }
+
+        auto* Device{static_cast<ID3D11Device*>(mContext->GetRenderer()->GetNativeDevice())};
+        if (!Updated->SetSRGB(mSamplerSRGB) || !Updated->CreateResources(Device)) {
+            mEditError = "Could not change the texture color space.";
+            return false;
+        }
+    }
+
+    const Asset::ETextureAddressMode OldU{mPreviewTexture->GetAddressU()};
+    const Asset::ETextureAddressMode OldV{mPreviewTexture->GetAddressV()};
+    if (!mPreviewTexture->SetAddressModes(static_cast<Asset::ETextureAddressMode>(mAddressU), static_cast<Asset::ETextureAddressMode>(mAddressV))) {
+        mEditError = "Invalid texture address modes.";
+        return false;
+    }
+
+    Asset::FAssetManager& Assets{*mContext->GetProject()->GetAssets()};
+    const bool Saved{Updated != nullptr ? Assets.SaveTexture(GetAssetPath(), *mPreviewTexture, *Updated, mEditError) : Assets.SaveTexture(GetAssetPath(), *mPreviewTexture, mEditError)};
+    if (!Saved) {
+        mPreviewTexture->SetAddressModes(OldU, OldV);
+    } else if (Previous) {
+        TextureImageTools::RetireTexture(std::move(Previous));
+    }
+
+    return Saved;
+}
+
 bool FTextureEditorToolkit::SaveTexture() {
     if (mImageEditor) {
         mImageEditor->CommitFloatingPaste();
         RefreshEditState();
     }
-    if (!mDirty || !mImageEditor || mPreviewTexture == nullptr) {
+    if (mPreviewTexture == nullptr || (!mDirty && !HasSamplerChanges())) {
         return !mDirty;
+    }
+
+    if (!mDirty) {
+        if (!SaveAssetWithSampler(nullptr)) {
+            mContext->AddLog(mEditError);
+            return false;
+        }
+
+        mSavedImage.reset();
+        mEditError.clear();
+        NotifyChanged();
+        return true;
+    }
+
+    if (!mImageEditor) {
+        return false;
     }
     auto Updated{CoreUObject::NewObject<Asset::UTexture2D>()};
     auto* Device{static_cast<ID3D11Device*>(mContext->GetRenderer()->GetNativeDevice())};
@@ -2085,7 +2164,7 @@ bool FTextureEditorToolkit::SaveTexture() {
     Updated->SetEditorLayerData(std::move(Layers));
     ComPtr<ID3D11ShaderResourceView> Previous{mPreviewTexture->GetShaderResourceView()};
     mEditError.clear();
-    if (!mContext->GetProject()->GetAssets()->SaveTexture(GetAssetPath(), *mPreviewTexture, *Updated, mEditError)) {
+    if (!SaveAssetWithSampler(Updated.get())) {
         mContext->AddLog(mEditError);
         return false;
     }
@@ -2329,7 +2408,7 @@ std::optional<FMessageBox::FSavePrompt> FTextureEditorToolkit::GetClosePrompt() 
         mImageEditor->CommitFloatingPaste();
     }
     RefreshEditState();
-    if (!mDirty || mPreviewTexture == nullptr) {
+    if (mPreviewTexture == nullptr || (!mDirty && !HasSamplerChanges())) {
         return {};
     }
     return FMessageBox::FSavePrompt{"Texture", "Save changes to " + Core::FilePath::ToUtf8(GetAssetPath().filename()) + "?", [this]() {

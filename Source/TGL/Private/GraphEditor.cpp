@@ -7,6 +7,7 @@
 #include "TGL/GraphEditor.h"
 #include "TGL/NodeBuilder.h"
 
+#include <imgui_internal.h>
 #include <cctype>
 #include <cstdio>
 
@@ -20,9 +21,10 @@ namespace {
      */
     struct FPinPresentation {
         FEndpoint mEndpoint{}; ///< 핀에 대응하는 문서 끝점입니다.
-        std::string mLabel{}; ///< 이름과 필요 시 기본값을 포함한 표시 문자열입니다.
+        const char* mLabel{}; ///< 핀의 표시 이름입니다.
         ImVec4 mColor{}; ///< 핀 아이콘 색입니다.
         bool mConnected{}; ///< 현재 뷰에서 사용 중인 핀인지 나타냅니다.
+        std::optional<std::string> mDefaultValue{};
     };
 
     /**
@@ -48,29 +50,71 @@ namespace {
         return Search.empty() || std::search(Text.begin(), Text.end(), Search.begin(), Search.end(), Equal) != Text.end();
     }
 
+    bool SelectOption(const FPropertyView& Property, std::string& Choice) {
+        for (const std::string& Option : Property.mOptions) {
+            if (ImGui::Selectable(Option.empty() ? "(값)" : Option.c_str(), Option == Choice) && Option != Choice) {
+                Choice = Option;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool EditNodeChoice(const FPropertyView& Property, std::string& Choice) {
+        const ImGuiStyle& Style{ImGui::GetStyle()};
+        const float Height{ImGui::GetFrameHeight()};
+        const bool Pressed{ImGui::InvisibleButton("##Value", {ImGui::CalcItemWidth(), Height}, ImGuiButtonFlags_EnableNav)};
+        const ImVec2 Min{ImGui::GetItemRectMin()};
+        const ImVec2 Max{ImGui::GetItemRectMax()};
+        const ImU32 Fill{ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_FrameBgActive : ImGui::IsItemHovered() ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg)};
+        ImGui::RenderFrame(Min, Max, Fill, true, Style.FrameRounding);
+        ImGui::RenderTextClipped({Min.x + Style.FramePadding.x, Min.y + Style.FramePadding.y}, {Max.x - Height, Max.y}, Choice.c_str(), nullptr, nullptr);
+        ImGui::RenderArrow(ImGui::GetWindowDrawList(), {Max.x - Height + Style.FramePadding.y, Min.y + Style.FramePadding.y}, ImGui::GetColorU32(ImGuiCol_Text), ImGuiDir_Down);
+
+        const ImGuiID PopupId{ImGui::GetID("##NodeOptions")};
+        if (!Pressed && !ImGui::IsPopupOpen(PopupId, ImGuiPopupFlags_None)) {
+            return false;
+        }
+
+        const ImRect Anchor{Canvas::ToScreen(Min), Canvas::ToScreen(Max)};
+        Canvas::Suspend();
+        if (Pressed) {
+            ImGui::OpenPopupEx(PopupId);
+        }
+
+        bool Changed{};
+        if (ImGui::BeginComboPopup(PopupId, Anchor, ImGuiComboFlags_HeightRegular)) {
+            Changed = SelectOption(Property, Choice);
+            ImGui::EndCombo();
+        }
+
+        Canvas::Resume();
+        return Changed;
+    }
+
     /**
      * @brief 속성 타입에 맞는 공용 ImGui 입력을 표시합니다.
      * @param Property 속성의 표시 정보와 편집 설정입니다.
      * @param[in,out] Value 입력에 의해 바뀌는 값의 복사본입니다.
      * @return 입력으로 값이 바뀌었으면 true입니다.
      */
-    bool EditProperty(const FPropertyView& Property, FPropertyValue& Value) {
+    bool EditProperty(const FPropertyView& Property, FPropertyValue& Value, bool InNode = false) {
         if (!Property.mOptions.empty()) {
             auto* Choice{std::get_if<std::string>(&Value)};
-
-            if (Choice == nullptr || !ImGui::BeginCombo("##Value", Choice->empty() ? "(값)" : Choice->c_str())) {
+            if (Choice == nullptr) {
                 return false;
             }
 
-            bool Changed{};
-
-            for (const std::string& Option : Property.mOptions) {
-                if (ImGui::Selectable(Option.empty() ? "(값)" : Option.c_str(), Option == *Choice) && Option != *Choice) {
-                    *Choice = Option;
-                    Changed = true;
-                }
+            if (InNode) {
+                return EditNodeChoice(Property, *Choice);
             }
 
+            if (!ImGui::BeginCombo("##Value", Choice->empty() ? "(값)" : Choice->c_str())) {
+                return false;
+            }
+
+            const bool Changed{SelectOption(Property, *Choice)};
             ImGui::EndCombo();
 
             return Changed;
@@ -176,15 +220,16 @@ std::optional<std::size_t> FNodePalette::Draw(std::span<const FNodeAction> Actio
     return std::nullopt;
 }
 
-FGraphEditor::FGraphEditor()
-    : mContext{Canvas::CreateEditor()} {
+FGraphEditor::FGraphEditor(Canvas::EPinHoverStyle PinHoverStyle)
+    : mContext{Canvas::CreateEditor()},
+      mPinHoverStyle{PinHoverStyle} {
 }
 
 FGraphEditor::~FGraphEditor() {
     Canvas::DestroyEditor(mContext);
 }
 
-FGraphEvents FGraphEditor::Draw(const char* Id, const IGraphDocument& Document, const IGraphSchema& Schema, IGraphEditTarget* Target, ImVec2 Size, const FGraphOverlay& Overlay, bool EditTopology) {
+FGraphEvents FGraphEditor::Draw(const char* Id, const IGraphDocument& Document, const IGraphSchema& Schema, IGraphEditTarget* Target, ImVec2 Size, const FGraphOverlay& Overlay, bool EditTopology, const FNodePreviewResolver& ResolvePreview) {
     if (mDocument != &Document) {
         if (mDocument != nullptr) {
             mPins.clear();
@@ -192,6 +237,7 @@ FGraphEvents FGraphEditor::Draw(const char* Id, const IGraphDocument& Document, 
             mNextPin = 1;
             mSelection.clear();
             mPendingSelection.reset();
+            mAdvancedOpen.clear();
             Canvas::DestroyEditor(mContext);
             mContext = Canvas::CreateEditor();
         }
@@ -202,6 +248,7 @@ FGraphEvents FGraphEditor::Draw(const char* Id, const IGraphDocument& Document, 
 
     Canvas::EditorContext* Previous{Canvas::GetCurrentEditor()};
     Canvas::SetCurrentEditor(mContext);
+    Canvas::GetStyle().mPinHoverStyle = mPinHoverStyle;
     const FGraphView View{Document.ReadView()};
     mDiagnostics = Schema.ValidateDocument(View);
     FGraphEvents Result{};
@@ -234,7 +281,7 @@ FGraphEvents FGraphEditor::Draw(const char* Id, const IGraphDocument& Document, 
         }
 
         Canvas::SyncNodePosition(Node.mId, {Node.mPosition.mX, Node.mPosition.mY});
-        DrawNode(Connected, Node, Overlay, Target != nullptr ? &Edit : nullptr);
+        DrawNode(Connected, Node, Overlay, Target != nullptr ? &Edit : nullptr, ResolvePreview ? ResolvePreview(Node) : std::nullopt);
     }
 
     mResetLayout = false;
@@ -424,7 +471,7 @@ FPinId FGraphEditor::GetPin(const FEndpoint& Endpoint, EPinDirection Direction) 
     return Found->second;
 }
 
-void FGraphEditor::DrawNode(const std::set<FPinKey>& ConnectedPins, const FNodeView& Node, const FGraphOverlay& Overlay, std::optional<FEdit>* InlineEdit) {
+void FGraphEditor::DrawNode(const std::set<FPinKey>& ConnectedPins, const FNodeView& Node, const FGraphOverlay& Overlay, std::optional<FEdit>* InlineEdit, const std::optional<FNodePreview>& Preview) {
     const auto IsConnected{[&ConnectedPins](const FEndpoint& Endpoint, EPinDirection Direction) {
         return ConnectedPins.contains(FPinKey{Endpoint, Direction});
     }};
@@ -435,13 +482,13 @@ void FGraphEditor::DrawNode(const std::set<FPinKey>& ConnectedPins, const FNodeV
         const FEndpoint Endpoint{FPinRef{Node.mId, Pin.mId}};
         const bool Input{Pin.mDirection == EPinDirection::Input};
         const bool Connected{IsConnected(Endpoint, Pin.mDirection)};
-        std::string Label{Pin.mName};
+        FPinPresentation Presentation{ Endpoint, Pin.mName.c_str(), PinColor(Pin.mColor), Connected };
 
         if (Input && !Connected && Pin.mDefaultValue) {
-            Label += "  " + DisplayValue(*Pin.mDefaultValue);
+            Presentation.mDefaultValue = DisplayValue(*Pin.mDefaultValue);
         }
 
-        (Input ? Inputs : Outputs).push_back({Endpoint, std::move(Label), PinColor(Pin.mColor), Connected});
+        (Input ? Inputs : Outputs).push_back(std::move(Presentation));
     }
 
     const ImVec4 TransitionColor{Canvas::ConnectionColor(Canvas::EConnectionRole::Transition)};
@@ -455,13 +502,27 @@ void FGraphEditor::DrawNode(const std::set<FPinKey>& ConnectedPins, const FNodeV
     }
 
     FNodeBuilder Builder{};
+    const bool HasOptions{std::ranges::any_of(Node.mProperties, [](const FPropertyView& Property) {
+        return Property.mShowInNode && Property.mAdvanced;
+    })};
+    bool* AdvancedOpen{HasOptions ? &mAdvancedOpen[Node.mId.Get()] : nullptr};
+    const bool Expanded{AdvancedOpen != nullptr && *AdvancedOpen};
+    const auto ShowProperty{[Expanded](const FPropertyView& Property) {
+        return Property.mShowInNode && (!Property.mAdvanced || Expanded);
+    }};
+    const bool HasProperties{std::ranges::any_of(Node.mProperties, ShowProperty)};
+    const bool PreviewOnInputSide{Preview && (Outputs.empty() || Inputs.size() < Outputs.size())};
+    const bool PreviewOnOutputSide{Preview && !Outputs.empty() && Inputs.size() > Outputs.size()};
+    const bool SidePreview{PreviewOnInputSide || PreviewOnOutputSide};
+    constexpr float PreviewSize{112.0f};
     Builder.FitHeader(Node.mTitle.c_str(), Node.mType.c_str());
     const std::size_t Rows{std::max(Inputs.size(), Outputs.size())};
 
     for (std::size_t Row{}; Row < Rows; ++Row) {
-        const char* Input{Row < Inputs.size() ? Inputs[Row].mLabel.c_str() : nullptr};
-        const char* Output{Row < Outputs.size() ? Outputs[Row].mLabel.c_str() : nullptr};
-        Builder.FitPins(Input, Output);
+        const FPinPresentation* Input{ Row < Inputs.size() ? &Inputs[Row] : nullptr };
+        const char* Output{ Row < Outputs.size() ? Outputs[Row].mLabel : nullptr };
+        const char* DefaultValue{ Input != nullptr && Input->mDefaultValue ? Input->mDefaultValue->c_str() : nullptr };
+        Builder.FitPins(Input != nullptr ? Input->mLabel : nullptr, Output, DefaultValue);
     }
 
     std::vector<std::string> Values{};
@@ -470,9 +531,19 @@ void FGraphEditor::DrawNode(const std::set<FPinKey>& ConnectedPins, const FNodeV
     for (const FPropertyView& Property : Node.mProperties) {
         const std::string& Value{Values.emplace_back(Property.mDisplayValue.value_or(DisplayValue(Property.mValue)))};
 
-        if (Property.mShowInNode) {
-            Builder.FitProperty(Property.mName.c_str(), Property.mInlineEditable ? "000.0000      " : Value.c_str());
+        if (ShowProperty(Property)) {
+            if (!Property.mInlineEditable || Property.mOptions.empty()) {
+                Builder.FitProperty(Property.mName.c_str(), Property.mInlineEditable ? "000.0000      " : Value.c_str());
+            } else {
+                for (const std::string& Option : Property.mOptions) {
+                    Builder.FitProperty(Property.mName.c_str(), Option.c_str(), ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f);
+                }
+            }
         }
+    }
+
+    if (SidePreview) {
+        Builder.FitColumns(PreviewOnInputSide ? PreviewSize : 0.0f, PreviewOnOutputSide ? PreviewSize : 0.0f);
     }
 
     if (!Node.mSummary.empty()) {
@@ -495,33 +566,41 @@ void FGraphEditor::DrawNode(const std::set<FPinKey>& ConnectedPins, const FNodeV
 
     if (Highlight) {
         Canvas::PushStyleColor(Canvas::NodeBorder, Node.mBorderColor != 0 ? PinColor(Node.mBorderColor) : Style.mActiveColor);
+        Canvas::PushNodeBorderWidth(1.75f);
     }
 
     const ImVec4 Accent{ImGui::ColorConvertU32ToFloat4(Node.mColor)};
-    Builder.Begin(Node.mId, 160.0f, Node.mMovable);
+    Builder.Begin(Node.mId, 136.0f, Node.mMovable);
     Builder.Header(Node.mTitle.c_str(), Node.mType.c_str(), Node.mColor != 0 ? &Accent : nullptr);
 
-    for (std::size_t Row{}; Row < Rows; ++Row) {
+    if (SidePreview) {
+        ImGui::BeginGroup();
+    }
+
+    const std::size_t PinRows{SidePreview ? Inputs.size() : Rows};
+    for (std::size_t Row{}; Row < PinRows; ++Row) {
         if (Row < Inputs.size()) {
             const FPinPresentation& Pin{Inputs[Row]};
-            Builder.InputPin(GetPin(Pin.mEndpoint, EPinDirection::Input), Pin.mLabel.c_str(), Pin.mConnected, Pin.mColor);
+            const char* DefaultValue{ Pin.mDefaultValue ? Pin.mDefaultValue->c_str() : nullptr };
+            Builder.InputPin(GetPin(Pin.mEndpoint, EPinDirection::Input), Pin.mLabel, Pin.mConnected, Pin.mColor, DefaultValue, std::holds_alternative<FNodeId>(Pin.mEndpoint));
         }
 
-        if (Row < Outputs.size()) {
+        if (!SidePreview && Row < Outputs.size()) {
             const FPinPresentation& Pin{Outputs[Row]};
-            Builder.OutputPin(GetPin(Pin.mEndpoint, EPinDirection::Output), Pin.mLabel.c_str(), Pin.mConnected, Pin.mColor, Row < Inputs.size());
+            Builder.OutputPin(GetPin(Pin.mEndpoint, EPinDirection::Output), Pin.mLabel, Pin.mConnected, Pin.mColor, Row < Inputs.size(), std::holds_alternative<FNodeId>(Pin.mEndpoint));
         }
     }
 
-    const bool HasProperties{std::ranges::any_of(Node.mProperties, &FPropertyView::mShowInNode)};
-
-    if (HasProperties || !Node.mSummary.empty() || !Messages.empty() || Node.mProgress) {
+    const bool HasDetails{!Node.mSummary.empty() || !Messages.empty() || Node.mProgress};
+    if (!SidePreview && (Preview || HasProperties || HasDetails)) {
         Builder.BeginBody();
+    }
 
+    if (HasProperties) {
         for (std::size_t Index{}; Index < Values.size(); ++Index) {
             const FPropertyView& Property{Node.mProperties[Index]};
 
-            if (!Property.mShowInNode) {
+            if (!ShowProperty(Property)) {
                 continue;
             }
 
@@ -529,35 +608,74 @@ void FGraphEditor::DrawNode(const std::set<FPinKey>& ConnectedPins, const FNodeV
                 FPropertyValue Value{Property.mValue};
                 ImGui::PushID(Property.mKey.c_str());
                 Builder.BeginPropertyInput(Property.mName.c_str());
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, Style.mNodeFieldBackground);
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(31, 42, 55, 255));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(40, 54, 69, 255));
+                ImGui::PushStyleColor(ImGuiCol_Border, Style.mNodeFieldBorder);
 
-                if (EditProperty(Property, Value)) {
+                if (EditProperty(Property, Value, true)) {
                     *InlineEdit = FSetProperty{Node.mId, Property.mKey, std::move(Value)};
                 }
 
+                ImGui::PopStyleColor(4);
+                ImGui::PopStyleVar(2);
                 ImGui::PopID();
             } else {
                 Builder.DrawProperty(Property.mName.c_str(), Values[Index].c_str());
             }
         }
+    }
 
-        if (!Node.mSummary.empty()) {
-            Builder.DrawText(Node.mSummary.c_str(), ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    if (Preview && !PreviewOnOutputSide) {
+        Builder.DrawPreview(Preview->mTexture, Preview->mPlaceholder, PreviewSize, false);
+    }
+
+    if (SidePreview) {
+        ImGui::EndGroup();
+        if (!Outputs.empty()) {
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::BeginGroup();
+
+            for (const FPinPresentation& Pin : Outputs) {
+                Builder.OutputPin(GetPin(Pin.mEndpoint, EPinDirection::Output), Pin.mLabel, Pin.mConnected, Pin.mColor, false, std::holds_alternative<FNodeId>(Pin.mEndpoint));
+            }
+
+            if (PreviewOnOutputSide) {
+                Builder.DrawPreview(Preview->mTexture, Preview->mPlaceholder, PreviewSize, true);
+            }
+
+            ImGui::EndGroup();
         }
 
-        if (Node.mProgress) {
-            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, Style.mActiveColor);
-            ImGui::ProgressBar(*Node.mProgress, {Builder.GetWidth(), 4.0f}, "");
-            ImGui::PopStyleColor();
+        if (HasDetails) {
+            Builder.BeginBody();
         }
+    }
 
-        for (const std::string* Message : Messages) {
-            Builder.DrawText(Message->c_str(), Style.mErrorColor);
-        }
+    if (!Node.mSummary.empty()) {
+        Builder.DrawText(Node.mSummary.c_str(), ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    }
+
+    if (Node.mProgress) {
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, Style.mActiveColor);
+        ImGui::ProgressBar(*Node.mProgress, {Builder.GetWidth(), 4.0f}, "");
+        ImGui::PopStyleColor();
+    }
+
+    for (const std::string* Message : Messages) {
+        Builder.DrawText(Message->c_str(), Style.mErrorColor);
+    }
+
+    if (AdvancedOpen != nullptr) {
+        Builder.DrawAdvancedOptions(*AdvancedOpen);
     }
 
     Builder.End();
 
     if (Highlight) {
+        Canvas::PopNodeBorderWidth();
         Canvas::PopStyleColor();
     }
 }

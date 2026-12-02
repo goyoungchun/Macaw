@@ -658,8 +658,9 @@ namespace Editor {
 						Context->EndSceneEdit(Token);
 					}
 
-					Engine::FWorldPartitionManifest Manifest{};
-					const Engine::EWorldPartitionBuildStatus Status{Editor::FWorldPartitionBuilder::EvaluateBuildStatus(*Context, &Manifest)};
+					const auto& Build{Context->GetWorldPartitionCache().GetBuildSnapshot(*Context)};
+					const Engine::FWorldPartitionManifest& Manifest{Build.mManifest};
+					const Engine::EWorldPartitionBuildStatus Status{Build.mStatus};
 					const char* StatusText{"Disabled"};
 
 					if (Status == Engine::EWorldPartitionBuildStatus::NotBuilt) {
@@ -710,6 +711,7 @@ namespace Editor {
 								if (const Engine::FWorldContext* WorldContext{Context->GetEngine()->GetWorldContext(Context->GetWorldHandle())}) {
 									Editor::FWorldPartitionBuildReport Report{};
 									Editor::FWorldPartitionBuilder::BuildPartition(*WorldContext, Context->GetScenePath(), Settings->GetWorldPartitionSettings(), Report);
+									Context->GetWorldPartitionCache().InvalidateBuildStatus();
 
 									if (Report.mSucceeded) {
 										Context->AddLog("World Partition build succeeded (" + std::to_string(Report.mGeneratedCellCount) + " cells)");

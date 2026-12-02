@@ -65,6 +65,8 @@ namespace Engine {
          * @return 텍스처 참조와 샘플 범위입니다. 텍스처 준비에 실패하면 빈 영역입니다.
          */
         Engine::FLandscapeHeightmapRegion AcquireHeightmapRegion(Uint32 TileX, Uint32 TileY, Uint32 Quads);
+        /** @brief 전체 지형의 SplatMap에서 지정한 타일의 가중치를 굽습니다. */
+        Engine::FLandscapeWeightmapData AcquireWeightmap(Uint32 TileX, Uint32 TileY, Uint32 Quads);
         /**
          * @brief 타일에서 더 이상 참조하지 않는 텍스처를 페이지 캐시에서 제거합니다.
          * @param[in] Texture 사용 여부를 확인할 높이맵 텍스처 참조입니다.

@@ -14,6 +14,15 @@ namespace Engine {
 	namespace {
 		constexpr float StandardGravityZ = 9.81f;
 		constexpr float FloorProbeDistance = 0.08f;
+		constexpr float FloorRecoveryLift{0.025f};
+
+		FVector MakeFloorMoveDelta(const FVector& HorizontalDelta, const FVector& FloorNormal) {
+			if (FloorNormal.z <= 0.0001f) {
+				return HorizontalDelta;
+			}
+
+			return {HorizontalDelta.x, HorizontalDelta.y, -HorizontalDelta.Dot(FloorNormal) / FloorNormal.z};
+		}
 
 		float NormalizeDeltaAngleDegrees(float DeltaDegrees) {
 			float Wrapped{std::fmod(DeltaDegrees + 180.0f, 360.0f)};
@@ -80,6 +89,7 @@ namespace Engine {
 
 	bool UCharacterMovementComponent::SetMovementMode(Engine::EMovementMode Mode) {
 		mMovementMode = Mode;
+		mWalkingFloorNormal = {0.0f, 0.0f, 1.0f};
 
 		if (Mode == Engine::EMovementMode::None) {
 			StopMovementImmediately();
@@ -287,28 +297,53 @@ namespace Engine {
 		Velocity.z = 0.0f;
 
 		const FQuat NextRotation{ComputeNextRotation(Updated->GetTransform().mRotation, HorizontalVelocity, DeltaTime)};
-		const FVector MoveDelta{HorizontalVelocity * DeltaTime};
+		const FVector HorizontalDelta{HorizontalVelocity * DeltaTime};
+		const bool FollowFloor{mGravityScale > 0.0f && GetUpdatedPrimitive() != nullptr};
+		const FVector MoveDelta{FollowFloor ? MakeFloorMoveDelta(HorizontalDelta, mWalkingFloorNormal) : HorizontalDelta};
+		const FVector StartLocation{Updated->GetTransform().mLocation};
 		Engine::FHitResult MoveHit{};
 
 		if (!MoveDelta.IsNearlyZero(0.00001f) || NextRotation != Updated->GetTransform().mRotation) {
 			SafeMoveUpdatedComponent(MoveDelta, NextRotation, true, MoveHit);
 
 			if (MoveHit.mBlockingHit) {
-				SlideAlongSurface(MoveDelta, MoveHit);
+				if (FollowFloor && !MoveHit.mStartPenetrating && MoveHit.mNormal.z >= mWalkableFloorZ) {
+					const FVector RemainingDelta{HorizontalDelta * (1.0f - std::clamp(MoveHit.mTime, 0.0f, 1.0f))};
+					const FVector RampDelta{MakeFloorMoveDelta(RemainingDelta, MoveHit.mNormal)};
+					Engine::FHitResult RampHit{};
+					SafeMoveUpdatedComponent(RampDelta, NextRotation, true, RampHit);
+					SlideAlongSurface(RampDelta, RampHit);
+				} else {
+					SlideAlongSurface(MoveDelta, MoveHit);
+				}
+			}
+		}
+
+		const FVector Displacement{Updated->GetTransform().mLocation - StartLocation};
+		const bool BlockedByFloor{MoveHit.mBlockingHit && (MoveHit.mNormal.z >= mWalkableFloorZ || (MoveHit.mStartPenetrating && MoveDelta.z > 0.0f))};
+		if (FollowFloor && BlockedByFloor && !HorizontalDelta.IsNearlyZero() && Displacement.x * Displacement.x + Displacement.y * Displacement.y < 0.000001f) {
+			const float HeightBeforeLift{Updated->GetTransform().mLocation.z};
+			Engine::FHitResult LiftHit{};
+			SafeMoveUpdatedComponent({0.0f, 0.0f, FloorRecoveryLift}, NextRotation, true, LiftHit);
+
+			if (Updated->GetTransform().mLocation.z > HeightBeforeLift + 0.01f) {
+				const FVector RetryDelta{MakeFloorMoveDelta(HorizontalDelta, mWalkingFloorNormal)};
+				Engine::FHitResult RetryHit{};
+				SafeMoveUpdatedComponent(RetryDelta, NextRotation, true, RetryHit);
+				SlideAlongSurface(RetryDelta, RetryHit);
 			}
 		}
 
 		// 보행 중 바닥 유지 여부를 하향 스윕으로 확인해 낭떠러지에서 낙하로 전환
-		if (mGravityScale > 0.0f && GetUpdatedPrimitive() != nullptr) {
-			const FVector StartLocation{Updated->GetTransform().mLocation};
+		if (FollowFloor) {
+			const float ProbeDistance{std::max(FloorProbeDistance, std::abs(MoveDelta.z) + 0.03f)};
 			Engine::FHitResult FloorHit{};
-			SafeMoveUpdatedComponent(FVector{0.0f, 0.0f, -FloorProbeDistance}, NextRotation, true, FloorHit);
+			SafeMoveUpdatedComponent(FVector{0.0f, 0.0f, -ProbeDistance}, NextRotation, true, FloorHit);
 
 			if (!FloorHit.mBlockingHit || FloorHit.mNormal.z < mWalkableFloorZ) {
-				mMovementMode = Engine::EMovementMode::Falling;
-			} else if (FloorHit.mTime > 0.0f) {
-				const FVector SnapDelta{FVector{0.0f, 0.0f, StartLocation.z - Updated->GetTransform().mLocation.z}};
-				(void)SnapDelta;
+				SetMovementMode(Engine::EMovementMode::Falling);
+			} else {
+				mWalkingFloorNormal = FloorHit.mNormal;
 			}
 		}
 
@@ -354,6 +389,7 @@ namespace Engine {
 			if (Hit.mNormal.z >= mWalkableFloorZ && Velocity.z <= 0.0f) {
 				Velocity.z = 0.0f;
 				mMovementMode = Engine::EMovementMode::Walking;
+				mWalkingFloorNormal = Hit.mNormal;
 			} else {
 				if (Hit.mNormal.z < -0.5f && Velocity.z > 0.0f) {
 					Velocity.z = 0.0f;
@@ -365,6 +401,7 @@ namespace Engine {
 				if (SlideHit.mBlockingHit && SlideHit.mNormal.z >= mWalkableFloorZ && Velocity.z <= 0.0f) {
 					Velocity.z = 0.0f;
 					mMovementMode = Engine::EMovementMode::Walking;
+					mWalkingFloorNormal = SlideHit.mNormal;
 				}
 			}
 		}

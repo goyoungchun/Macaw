@@ -191,6 +191,27 @@ namespace Engine {
 		return Prepared;
 	}
 
+	bool UWorldPartitionSubsystem::QueryActivationProgressAtPosition(const FVector& TargetLocation, Uint32& OutActivatedCount, Uint32& OutRequiredCount) const {
+		OutActivatedCount = 0u;
+		OutRequiredCount = 0u;
+
+		if (!mPartitionActive) {
+			return false;
+		}
+
+		const Core::TArray<Engine::FCellIndex> RequiredCells{mGrid.QueryCellsInRadiusXY(TargetLocation, mSettings.mActivationRange)};
+		OutRequiredCount = static_cast<Uint32>(RequiredCells.size());
+
+		for (const Engine::FCellIndex& Index : RequiredCells) {
+			const Core::TMap<Engine::FCellIndex, FRuntimeCell, Engine::FCellIndexHash>::const_iterator Found{mRuntimeCells.find(Index)};
+			if (Found != mRuntimeCells.end() && Found->second.mState == Engine::EWorldPartitionCellState::Activated) {
+				++OutActivatedCount;
+			}
+		}
+
+		return true;
+	}
+
 	void UWorldPartitionSubsystem::UpdateStreaming(float) {
 		if (!mPartitionActive || GetWorld() == nullptr) {
 			return;

@@ -93,7 +93,17 @@ namespace {
     }
 
     bool FLandscapeVertexFactory::CreateResources(ID3D11Device* Device, const Engine::FPrimitiveSceneProxy& Proxy) const {
-        return static_cast<const Engine::FLandscapeComponentSceneProxy&>(Proxy).GetHeightmap()->CreateResources(Device);
+        const auto& Landscape{static_cast<const Engine::FLandscapeComponentSceneProxy&>(Proxy)};
+        if (!Landscape.GetHeightmap()->CreateResources(Device)) {
+            return false;
+        }
+
+        // Weightmap 준비 실패 시에도 타일은 기본 표면 경로로 그릴 수 있습니다.
+        if (const auto& Weightmap{Landscape.GetWeightmapData().mTexture}; Weightmap != nullptr) {
+            Weightmap->CreateResources(Device);
+        }
+
+        return true;
     }
 
     bool FLandscapeVertexFactory::BindResources(ID3D11DeviceContext* Context, const FScenePrimitive& Primitive, Index_t) const {

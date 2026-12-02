@@ -117,6 +117,7 @@ namespace TGL {
         std::string mCustomEditor{}; ///< 상세 패널에서 도메인 전용 위젯을 고르는 키입니다.
         std::optional<TGL::FNumericEditor> mNumeric{}; ///< 실수 속성의 슬라이더 또는 드래그 설정입니다.
         std::optional<std::string> mDisplayValue{}; ///< 노드 본문에 표시할 값의 문자열입니다. 편집할 때는 원래 값을 사용합니다.
+        bool mAdvanced{};
     };
 
     /**

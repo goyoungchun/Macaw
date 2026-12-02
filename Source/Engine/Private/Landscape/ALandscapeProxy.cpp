@@ -233,6 +233,21 @@ namespace Engine {
         return {Reference, static_cast<Uint32>(GlobalX - X.mGlobalOrigin), static_cast<Uint32>(GlobalY - Y.mGlobalOrigin), Quads + 1, Encoding};
     }
 
+    Engine::FLandscapeWeightmapData ALandscapeProxy::AcquireWeightmap(Uint32 TileX, Uint32 TileY, Uint32 Quads) {
+        const auto* Proxy{CoreUObject::Cast<Engine::ALandscapeStreamingProxy>(this)};
+        auto* Landscape{Proxy != nullptr ? Proxy->GetLandscapeActor().Get() : CoreUObject::Cast<Engine::ALandscape>(this)};
+        auto* World{GetWorld()};
+        auto* Assets{World != nullptr ? World->GetAssets() : nullptr};
+        if (Landscape == nullptr || Assets == nullptr) {
+            return {};
+        }
+
+        // 기존 타일에는 영역을 빌드할 때 기록한 전체 지형의 격자 크기를 사용합니다.
+        const Uint64 QuadsX{Proxy != nullptr && Proxy->mHeightmapQuadsX != 0 ? Proxy->mHeightmapQuadsX : Landscape->GetSizeXInQuads()};
+        const Uint64 QuadsY{Proxy != nullptr && Proxy->mHeightmapQuadsY != 0 ? Proxy->mHeightmapQuadsY : Landscape->GetSizeYInQuads()};
+        return Landscape->BakeComponentWeightmap(*Assets, TileX, TileY, Quads, QuadsX, QuadsY);
+    }
+
     void ALandscapeProxy::ReleaseUnusedHeightmap(CoreUObject::TObjectRef<Asset::UTexture2D> Texture) {
         const auto* Object{Texture.Get()};
         if (Object == nullptr || std::ranges::any_of(mLandscapeComponents, [Texture](const auto& Component) {

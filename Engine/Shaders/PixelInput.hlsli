@@ -46,6 +46,9 @@ struct FPixelInput {
     float4 mColor : COLOR;
 
     float3 mAmbient : TEXCOORD4;
+
+    /** @brief 지형 타일의 가중치 텍스처를 읽는 UV입니다. */
+    float2 mWeightmapUV : TEXCOORD5;
 };
 
 #endif

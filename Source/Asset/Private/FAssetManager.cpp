@@ -3278,6 +3278,11 @@ namespace Asset {
             return false;
         }
 
+        if (!Target.SetLandscapeLayers(Source.GetLandscapeLayers())) {
+            Error = "Invalid landscape material layers";
+            return false;
+        }
+
         Target.SetName(Source.GetName());
         Target.SetShader(Source.GetShader());
         Target.SetBaseColor(Source.GetBaseColor());

@@ -14,6 +14,7 @@
 #include "Engine/AHUD.h"
 #include "Engine/ALevelSequenceActor.h"
 #include "Engine/ALevelTransitionVolume.h"
+#include "Engine/ATeleportVolume.h"
 #include "Engine/APawn.h"
 #include "Engine/APlayerCameraManager.h"
 #include "Engine/APlayerController.h"
@@ -94,7 +95,8 @@ namespace Editor {
 			|| CoreUObject::Cast<Engine::AWindSourceActor>(&Actor) != nullptr
 			|| CoreUObject::Cast<Engine::ALandscape>(&Actor) != nullptr
 			|| CoreUObject::Cast<Engine::ALevelSequenceActor>(&Actor) != nullptr
-			|| CoreUObject::Cast<Engine::ALevelTransitionVolume>(&Actor) != nullptr) {
+			|| CoreUObject::Cast<Engine::ALevelTransitionVolume>(&Actor) != nullptr
+			|| CoreUObject::Cast<Engine::ATeleportVolume>(&Actor) != nullptr) {
 			return true;
 		}
 
@@ -592,6 +594,80 @@ namespace Editor {
 			OutReport.mGeneratedCellCount, OutReport.mGeneratedFileBytes, OutReport.mBuildTimeSeconds, OutReport.mWarnings.size());
 
 		return true;
+	}
+
+	void FWorldPartitionEditorCache::InvalidateBuildStatus() {
+		mBuildValid = false;
+		mLastFileCheck = {};
+	}
+
+	void FWorldPartitionEditorCache::RefreshFileStamp(const std::filesystem::path& ScenePath) {
+		const auto Now{std::chrono::steady_clock::now()};
+		if (mLastFileCheck != std::chrono::steady_clock::time_point{} && Now - mLastFileCheck < std::chrono::milliseconds{500}) {
+			return;
+		}
+		mLastFileCheck = Now;
+
+		const auto WriteTime{[](const std::filesystem::path& Path) {
+			std::error_code Error{};
+			return Path.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(Path, Error);
+		}};
+		const std::filesystem::path ManifestPath{Engine::FWorldPartitionManifest::GetManifestPath(ScenePath)};
+		const std::filesystem::path GeneratedPath{Engine::FWorldPartitionManifest::GetGeneratedDirectory(ScenePath)};
+		const auto SceneTime{WriteTime(ScenePath)};
+		const auto ManifestTime{WriteTime(ManifestPath)};
+		const auto GeneratedTime{WriteTime(GeneratedPath)};
+		const auto CellsTime{WriteTime(GeneratedPath.empty() ? std::filesystem::path{} : GeneratedPath / "Cells")};
+		if (SceneTime != mSceneWriteTime || ManifestTime != mManifestWriteTime || GeneratedTime != mGeneratedWriteTime || CellsTime != mCellsWriteTime) {
+			mBuildValid = false;
+			mSceneWriteTime = SceneTime;
+			mManifestWriteTime = ManifestTime;
+			mGeneratedWriteTime = GeneratedTime;
+			mCellsWriteTime = CellsTime;
+		}
+	}
+
+	const FWorldPartitionEditorCache::FBuildSnapshot& FWorldPartitionEditorCache::GetBuildSnapshot(const FEditorContext& Context) {
+		const Engine::UWorld* World{Context.GetWorld()};
+		const Engine::UWorldSettings* WorldSettings{World != nullptr ? World->GetWorldSettings() : nullptr};
+		const Engine::FWorldPartitionSettings Settings{WorldSettings != nullptr ? WorldSettings->GetWorldPartitionSettings() : Engine::FWorldPartitionSettings{}};
+		const std::filesystem::path& ScenePath{Context.GetScenePath()};
+		if (mBuildPath != ScenePath) {
+			mLastFileCheck = {};
+		}
+		RefreshFileStamp(ScenePath);
+
+		const Uint64 Revision{Context.GetSceneRevision()};
+		const bool UnsavedEdits{Context.HasUnsavedSceneEdits()};
+		if (!mBuildValid || mBuildWorld != World || mBuildPath != ScenePath || mBuildRevision != Revision || !(mBuildSettings == Settings) || mBuildUnsavedEdits != UnsavedEdits) {
+			mBuild.mManifest = {};
+			mBuild.mStatus = FWorldPartitionBuilder::EvaluateBuildStatus(Context, &mBuild.mManifest);
+			mBuildWorld = World;
+			mBuildPath = ScenePath;
+			mBuildRevision = Revision;
+			mBuildSettings = Settings;
+			mBuildUnsavedEdits = UnsavedEdits;
+			mBuildValid = true;
+		}
+		return mBuild;
+	}
+
+	const FWorldPartitionEditorCache::FGridSnapshot& FWorldPartitionEditorCache::GetGridSnapshot(const FEditorContext& Context) {
+		const Engine::UWorld* World{Context.GetWorld()};
+		const Engine::UWorldSettings* WorldSettings{World != nullptr ? World->GetWorldSettings() : nullptr};
+		const Engine::FWorldPartitionSettings Settings{WorldSettings != nullptr ? WorldSettings->GetWorldPartitionSettings() : Engine::FWorldPartitionSettings{}};
+		const Uint64 Revision{Context.GetSceneRevision()};
+		if (!mGridValid || mGridWorld != World || mGridRevision != Revision || !(mGridSettings == Settings) || Context.IsSceneEditActive()) {
+			mGrid = {};
+			if (World != nullptr && WorldSettings != nullptr) {
+				FWorldPartitionBuilder::AnalyzeActors(*World, Settings, mGrid.mDescriptors, mGrid.mGrid, mGrid.mWarnings);
+			}
+			mGridWorld = World;
+			mGridRevision = Revision;
+			mGridSettings = Settings;
+			mGridValid = !Context.IsSceneEditActive();
+		}
+		return mGrid;
 	}
 
 }

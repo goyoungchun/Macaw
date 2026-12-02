@@ -5,6 +5,10 @@
 
 #include "LightingCommon.hlsli"
 
+#if defined(MACAW_LANDSCAPE_SPLAT) && !defined(MACAW_MATERIAL_GRAPH)
+#include "LandscapeSplat.hlsli"
+#endif
+
 #if !defined(MACAW_GBUFFER)
 #include "PixelLighting.hlsli"
 #endif
@@ -25,24 +29,31 @@ struct FSurfaceMaterial {
  */
 FSurfaceMaterial ReadSurfaceMaterial(FPixelInput Input, bool IsFrontFace) {
     FSurfaceMaterial Surface = {(FSurfaceMaterial)0};
-#if defined(MACAW_MATERIAL_GRAPH)
-    float3 GraphBaseColor = {0.0f, 0.0f, 0.0f};
-    float3 GraphEmissive = {0.0f, 0.0f, 0.0f};
-    EvaluateMaterialGraph(Input, GraphBaseColor, GraphEmissive);
-    Surface.mColor = float4(GraphBaseColor, 1.0f);
-    Surface.mEmissive = GraphEmissive;
-#else
-    Surface.mColor = BaseColor * Input.mColor * BaseColorTexture.Sample(MaterialSampler, Input.mUV);
+#if defined(MACAW_LANDSCAPE_SPLAT) && !defined(MACAW_MATERIAL_GRAPH)
+    if (LandscapeWeightmapEnabled != 0u) {
+        float3 Albedo;
+        EvaluateLandscapeSplat(Input, Albedo, Surface.mNormal);
+        Surface.mColor = BaseColor * Input.mColor * float4(Albedo, 1.0f);
+    } else
 #endif
-    Surface.mNormal = SafeNormal(Input.mNormal);
+    {
+#if defined(MACAW_MATERIAL_GRAPH)
+        float3 GraphBaseColor;
+        EvaluateMaterialGraph(Input, GraphBaseColor, Surface.mEmissive);
+        Surface.mColor = float4(GraphBaseColor, 1.0f);
+#else
+        Surface.mColor = BaseColor * Input.mColor * BaseColorTexture.Sample(MaterialSampler, Input.mUV);
+#endif
+        Surface.mNormal = SafeNormal(Input.mNormal);
 
 #if defined(MACAW_PREVIEW_FLOOR)
-    Surface.mColor.rgb *= PreviewFloorGrid(Input.mUV, Surface.mNormal.z);
+        Surface.mColor.rgb *= PreviewFloorGrid(Input.mUV, Surface.mNormal.z);
 #endif
 
 #if defined(HAS_NORMAL_MAP)
-    Surface.mNormal = MappedNormal(Surface.mNormal, Input.mTangent, NormalMapTexture.Sample(MaterialSampler, Input.mUV).xyz);
+        Surface.mNormal = MappedNormal(Surface.mNormal, Input.mTangent, NormalMapTexture.Sample(MaterialSampler, Input.mUV).xyz);
 #endif
+    }
 
     // 양면 재질의 뒷면은 법선이 카메라 반대쪽을 보므로 뒤집어 뒷면도 앞면처럼 빛을 받게 합니다. 한쪽 면 재질은 뒷면을 그리지 않습니다.
     if (!IsFrontFace) {

@@ -41,7 +41,8 @@ namespace CoreUObject {
 
     /**
      * @brief 객체를 소유하지 않고 세대 핸들과 GUID를 보관하는 형식 지정 객체 참조입니다.
-     * @tparam T 참조 대상의 형식입니다.     */
+     * @tparam T 참조 대상의 형식입니다.
+     */
     template <typename T>
     class TObjectRef {
     public:
@@ -194,7 +195,8 @@ namespace CoreUObject {
     private:
         /**
          * @brief TObjectRef에서 내부 연결 또는 저장 상태에 접근하도록 허용합니다.
-         * @tparam U 변환 또는 비교할 참조 대상의 형식입니다.         */
+         * @tparam U 변환 또는 비교할 참조 대상의 형식입니다.
+         */
         template <typename U>
         friend class TObjectRef;
 

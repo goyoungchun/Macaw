@@ -72,6 +72,9 @@ namespace Engine {
 		// 목적지 위치 주변 셀을 동기 준비해 텔레포트 직후 낙하를 방지
 		bool PrepareLocationForTeleport(const FVector& TargetLocation, Core::FString& OutError);
 
+		// 지정 위치의 활성화 반경 내 셀 중 현재 활성화된 개수를 조회
+		bool QueryActivationProgressAtPosition(const FVector& TargetLocation, Uint32& OutActivatedCount, Uint32& OutRequiredCount) const;
+
 		// 매 프레임 스트리밍 소스 기준 셀 로드·활성화·비활성화·언로드를 갱신
 		void UpdateStreaming(float DeltaTime);
 

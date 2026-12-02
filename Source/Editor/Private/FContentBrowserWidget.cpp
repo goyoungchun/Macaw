@@ -24,6 +24,7 @@
 #include "Engine/Particles/ParticleAssets.h"
 #include "Engine/UI/WidgetAssets.h"
 #include "Serialization/JsonArchive.h"
+#include "Asset/FMaterialGraph.h"
 #include "Asset/UMaterial.h"
 #include "Asset/UTexture2D.h"
 #include "RenderCore/IRendererModule.h"
@@ -1197,6 +1198,12 @@ void FContentBrowserWidget::DrawContentContextMenu(const std::filesystem::path& 
         CreateLuaScript();
     }
 
+	if (ImGui::MenuItem("New Vehicle", nullptr, false, CanEdit)) {
+		const std::filesystem::path Root{mContext->GetProject()->GetAssets()->GetContentRoot()};
+		const std::filesystem::path PreferredDir{mContentDirectory.has_root_directory() ? std::filesystem::path{} : (Root / mContentDirectory)};
+		mContext->RequestNewVehicleModal(PreferredDir);
+	}
+
     if (const auto Type{mAssetTypes.find(mSelectedContentPath)}; !mSelectedContentPath.empty() && !mSelectedContentPath.has_root_directory() && Type != mAssetTypes.end() && Type->second == Asset::EAssetType::SkeletalMesh) {
         ImGui::Separator();
 
@@ -1964,8 +1971,9 @@ void FContentBrowserWidget::CreateMaterialIn(const std::filesystem::path& Direct
 
     auto Material{CoreUObject::NewObject<Asset::UMaterial>()};
     Material->SetName(Core::FilePath::ToUtf8(Path.stem()));
+    Uint32 ErrorExpression{};
 
-    if (Code || !Assets->SaveMaterial(Path, *Material, mContentError)) {
+    if (Code || !Material->SetMaterialGraph(Asset::FMaterialGraph{}, *Assets, mContentError, ErrorExpression) || !Assets->SaveMaterial(Path, *Material, mContentError)) {
         mContext->AddLog(mContentError.empty() ? "Cannot create the material" : mContentError);
 
         return;

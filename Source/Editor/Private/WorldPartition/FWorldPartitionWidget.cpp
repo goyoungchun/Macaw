@@ -188,8 +188,9 @@ namespace Editor {
 			return;
 		}
 
-		Engine::FWorldPartitionManifest Manifest{};
-		const Engine::EWorldPartitionBuildStatus Status{Editor::FWorldPartitionBuilder::EvaluateBuildStatus(*Context, &Manifest)};
+		const auto& Build{Context->GetWorldPartitionCache().GetBuildSnapshot(*Context)};
+		const Engine::FWorldPartitionManifest& Manifest{Build.mManifest};
+		const Engine::EWorldPartitionBuildStatus Status{Build.mStatus};
 
 		ImGui::TextUnformatted("Status: ");
 		ImGui::SameLine();
@@ -216,6 +217,7 @@ namespace Editor {
 
 					if (WorldContext != nullptr) {
 						Editor::FWorldPartitionBuilder::BuildPartition(*WorldContext, Context->GetScenePath(), Settings->GetWorldPartitionSettings(), mLastBuildReport);
+						Context->GetWorldPartitionCache().InvalidateBuildStatus();
 
 						if (mLastBuildReport.mSucceeded) {
 							Context->AddLog("World Partition built: " + std::to_string(mLastBuildReport.mGeneratedCellCount) + " cells (" + std::to_string(mLastBuildReport.mSpatialActorCount) + " spatial, " + std::to_string(mLastBuildReport.mPersistentActorCount) + " persistent)");
@@ -260,10 +262,9 @@ namespace Editor {
 		}
 
 		const Engine::FWorldPartitionSettings Settings{WorldSettings->GetWorldPartitionSettings()};
-		Core::TArray<Engine::FWorldPartitionActorDesc> Descriptors{};
-		Engine::FWorldPartitionGrid Grid{};
-		Core::TArray<Core::FString> Warnings{};
-		Editor::FWorldPartitionBuilder::AnalyzeActors(*World, Settings, Descriptors, Grid, Warnings);
+		const auto& Preview{Context->GetWorldPartitionCache().GetGridSnapshot(*Context)};
+		const auto& Descriptors{Preview.mDescriptors};
+		const auto& Grid{Preview.mGrid};
 
 		ImGui::Text("Grid Origin: (%.1f, %.1f) | Cell Size: %.1fm | Cells: %u",
 			Settings.mGridOrigin.x, Settings.mGridOrigin.y, Settings.mCellSize, static_cast<unsigned>(Grid.GetCells().size()));

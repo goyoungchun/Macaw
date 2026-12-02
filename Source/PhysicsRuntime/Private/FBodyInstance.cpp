@@ -884,6 +884,8 @@ namespace PhysicsRuntime {
 
         const bool Query{IsQueryCollisionEnabled()};
         const bool Simulation{mCollisionEnabled == PhysicsRuntime::ECollisionEnabled::PhysicsOnly || mCollisionEnabled == PhysicsRuntime::ECollisionEnabled::QueryAndPhysics};
+		// 정적 막힘 충돌체(지형과 바닥 포함)는 차량 서스펜션 레이가 기본으로 밟을 수 있게 주행면 플래그를 설정
+		const bool DrivableStatic{mActor->is<physx::PxRigidStatic>() != nullptr && Query && mCollisionResponse == PhysicsRuntime::ECollisionResponse::Block};
         // 시뮬레이션 필터 셰이더와 쿼리 필터가 word0의 응답을 읽어 두 바디 중 약한 응답을 씁니다.
         const physx::PxU32 Response{static_cast<physx::PxU32>(mCollisionResponse)};
         Core::TArray<physx::PxShape*> Shapes(mActor->getNbShapes());
@@ -898,6 +900,7 @@ namespace PhysicsRuntime {
             SimulationFilter.word0 = Response;
             Shape->setQueryFilterData(QueryFilter);
             Shape->setSimulationFilterData(SimulationFilter);
+			PhysicsRuntime::FVehicleManager::SetDrivableSurface(*Shape, DrivableStatic);
         }
 
         if (physx::PxScene* Scene{mActor->getScene()}) {

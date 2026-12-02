@@ -175,6 +175,8 @@ namespace Editor {
         void ResetFloatingImage();
         bool LoadTextureForEditing();
         bool SaveTexture();
+        bool SaveAssetWithSampler(Asset::UTexture2D* Updated);
+        bool HasSamplerChanges() const;
         void OpenImage();
         void ReloadImage();
         void LoadImage(const std::filesystem::path& Path);
@@ -198,6 +200,9 @@ namespace Editor {
          * @brief 현재 미리 보는 텍스처의 비소유 주소입니다.
          */
         CoreUObject::TObjectRef<Asset::UTexture2D> mPreviewTexture{};
+        int mAddressU{};
+        int mAddressV{};
+        bool mSamplerSRGB{};
 
         /**
          * @brief 텍스처 이미지의 확대·이동·표시를 담당하는 뷰어입니다.

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "Core/FName.h"
 #include "CoreUObject/TObjectRef.h"
 #include "CoreUObject/Reflection/TNativeEnum.h"
 #include "Engine/Landscape/ALandscapeProxy.h"
@@ -18,6 +19,7 @@ namespace Asset {
 
 namespace Engine {
     class FLandscapeHeightmapSource;
+    class FLandscapeSplatMapSource;
 
 
     /** @brief 컴포넌트 안의 섹션 배치를 지정합니다. */
@@ -49,6 +51,12 @@ namespace Engine {
          * @param[in] Path 프로젝트 텍스처 경로입니다. 비우면 평평한 지형을 사용합니다.
          */
         void SetHeightmapPath(Core::FString Path);
+
+        const Core::FString& GetLandscapeMaterialPath() const;
+        const Core::FString& GetSplatMapPath() const;
+        /** @brief 원본 SplatMap의 R, G, B, A 순서로 연결할 레이어 이름을 반환합니다. */
+        Core::TStaticArray<Core::FName, 4> GetSplatLayerNamesByChannel() const;
+
         /** @brief 다음 빌드에서 전체 높이맵의 Y축을 뒤집을지 지정합니다. */
         void SetFlipHeightmapY(bool Flip);
         /** @brief 다음 빌드에서 PhysX 충돌 쿼드의 대각선을 지정합니다. */
@@ -125,6 +133,16 @@ namespace Engine {
     private:
         friend class ALandscapeProxy; ///< 프록시가 타일을 베이크할 때 루트의 높이맵 원본을 조회할 수 있게 합니다.
 
+        struct FSplatData {
+            std::shared_ptr<Engine::FLandscapeSplatMapSource> mSource{};
+            CoreUObject::TObjectRef<Asset::UMaterial> mMaterial{};
+            Core::TStaticArray<Uint32, LandscapeWeightmapChannelCount> mChannelsByMaterialLayer{};
+            bool mResolved{};
+        };
+
+        void ResolveSplatData(Asset::FAssetManager& Assets);
+        Engine::FLandscapeWeightmapData BakeComponentWeightmap(Asset::FAssetManager& Assets, Uint32 TileX, Uint32 TileY, Uint32 Quads, Uint64 TotalQuadsX, Uint64 TotalQuadsY);
+
         /**
          * @brief 높이맵이 필요할 때 원본을 읽고 성공 또는 실패 결과를 캐시합니다.
          * @param[in] Assets 높이맵 텍스처를 읽을 에셋 관리자입니다.
@@ -157,9 +175,28 @@ namespace Engine {
         bool mSynchronizingProxies{}; ///< 프록시 변환 동기화 중 재진입을 방지합니다.
         std::shared_ptr<Engine::FLandscapeHeightmapSource> mHeightmapSource{}; ///< 로드한 높이맵의 CPU 샘플을 공유 소유합니다.
         Core::FString mHeightmapError{}; ///< 캐시된 높이맵 로드 실패 메시지입니다.
+        FSplatData mSplatData{}; ///< 같은 지형의 컴포넌트가 공유하는 원본 및 레이어 배치입니다.
 
         UPROPERTY(Serialize)
         Core::FString mHeightmapPath{}; ///< 높이맵 원본 텍스처의 경로입니다.
+
+        UPROPERTY(Edit, Serialize, Category = "Landscape Splat", Name = "Landscape Material", Meta = (AssetType = "Material"))
+        Core::FString mLandscapeMaterialPath{};
+
+        UPROPERTY(Edit, Serialize, Category = "Landscape Splat", Name = "Splat Map", Meta = (AssetType = "Texture"))
+        Core::FString mSplatMapPath{};
+
+        UPROPERTY(Edit, Serialize, Category = "Landscape Splat", Name = "R Layer")
+        Core::FString mSplatLayerR{"Grass"};
+
+        UPROPERTY(Edit, Serialize, Category = "Landscape Splat", Name = "G Layer")
+        Core::FString mSplatLayerG{"Dirt"};
+
+        UPROPERTY(Edit, Serialize, Category = "Landscape Splat", Name = "B Layer")
+        Core::FString mSplatLayerB{"Rock"};
+
+        UPROPERTY(Edit, Serialize, Category = "Landscape Splat", Name = "A Layer")
+        Core::FString mSplatLayerA{"Sand"}; ///< A 채널은 네 번째 레이어의 가중치입니다.
 
         UPROPERTY(Edit, Serialize, Category = "Landscape", Getter = GetComponentCountX, Setter = SetComponentCountX)
         Int32 mComponentCountX{ 8 }; ///< 지형을 구성할 X축 타일 수입니다.

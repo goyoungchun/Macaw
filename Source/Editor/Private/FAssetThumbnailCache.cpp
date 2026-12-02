@@ -152,6 +152,7 @@ void FAssetThumbnailCache::FlushSavedThumbnails() {
 
 void FAssetThumbnailCache::Invalidate() {
     ++mGeneration;
+    mTexturePaths.clear();
     mRequests.clear();
     mCaptureViewer.Close(false);
     mCaptureMaterial.reset();
@@ -197,6 +198,20 @@ void* FAssetThumbnailCache::GetThumbnail(const std::filesystem::path& Path, Asse
     }
 
     return Thumbnail.mCapture != nullptr ? Thumbnail.mCapture->GetNativeTexture() : nullptr;
+}
+
+void* FAssetThumbnailCache::GetTextureThumbnail(const Core::FGuid& Guid) {
+    if (mAssets == nullptr || mRenderer == nullptr || !Guid.IsValid()) {
+        return nullptr;
+    }
+
+    const auto [Found, Inserted]{mTexturePaths.try_emplace(Guid)};
+    if (Inserted) {
+        Core::FString Error{};
+        Found->second = mAssets->FindAssetPath(Guid, Error);
+    }
+
+    return GetThumbnail(Found->second, Asset::EAssetType::Texture);
 }
 
 void FAssetThumbnailCache::ProcessRequests() {

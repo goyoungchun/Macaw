@@ -232,6 +232,55 @@ namespace Asset {
         return mSRGB;
     }
 
+    Asset::ETextureAddressMode Asset::UTexture2D::GetAddressU() const {
+        return mAddressU;
+    }
+
+    Asset::ETextureAddressMode Asset::UTexture2D::GetAddressV() const {
+        return mAddressV;
+    }
+
+    bool Asset::UTexture2D::SetAddressModes(Asset::ETextureAddressMode U, Asset::ETextureAddressMode V) {
+        if (U > ETextureAddressMode::Mirror || V > ETextureAddressMode::Mirror) {
+            return false;
+        }
+
+        if (mAddressU != U || mAddressV != V) {
+            mAddressU = U;
+            mAddressV = V;
+            mMaterialSampler.Reset();
+        }
+
+        return true;
+    }
+
+    bool Asset::UTexture2D::CreateMaterialSampler(ID3D11Device* Device) {
+        if (mAddressU == ETextureAddressMode::Wrap && mAddressV == ETextureAddressMode::Wrap) {
+            return true;
+        }
+
+        if (mMaterialSampler) {
+            Microsoft::WRL::ComPtr<ID3D11Device> SamplerDevice{};
+            mMaterialSampler->GetDevice(SamplerDevice.GetAddressOf());
+            if (SamplerDevice.Get() == Device) {
+                return true;
+            }
+        }
+
+        constexpr Core::TStaticArray<D3D11_TEXTURE_ADDRESS_MODE, 3> Modes{D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR};
+        D3D11_SAMPLER_DESC Description{};
+        Description.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        Description.AddressU = Modes[static_cast<Uint32>(mAddressU)];
+        Description.AddressV = Modes[static_cast<Uint32>(mAddressV)];
+        Description.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        Description.MaxLOD = D3D11_FLOAT32_MAX;
+        return SUCCEEDED(Device->CreateSamplerState(&Description, mMaterialSampler.ReleaseAndGetAddressOf()));
+    }
+
+    ID3D11SamplerState* Asset::UTexture2D::GetMaterialSampler() const {
+        return mMaterialSampler.Get();
+    }
+
     /**
      * @brief 현재 텍스처 형식과 용도에 맞는지 검증하여 sRGB 설정을 변경합니다.
      */
@@ -471,6 +520,7 @@ namespace Asset {
      * @brief 소유한 GPU 리소스와 뷰를 해제하고 메모리 집계를 초기화합니다.
      */
     void Asset::UTexture2D::ReleaseResources() {
+        mMaterialSampler.Reset();
         mDepthStencilView.Reset();
         mRenderTargetView.Reset();
         mShaderResourceView.Reset();

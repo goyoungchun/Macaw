@@ -11,6 +11,7 @@
 #include "Editor/Subsystem/UEditorActorSubsystem.h"
 #include "Editor/Subsystem/USubobjectDataSubsystem.h"
 #include "Editor/FEditorViewport.h"
+#include "WorldPartition/FWorldPartitionBuilder.h"
 #include "Editor/Landscape/FLandscapeCreateSettings.h"
 #include "Core/FilePath.h"
 #include "Engine/FProject.h"
@@ -22,10 +23,15 @@
 #include "Engine/Component/UBillboardComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/FPrimitiveDrawInterface.h"
+#include "Asset/FAssetFile.h"
 #include "Asset/FClothingAssetFactory.h"
+#include "Asset/Import/FAssetImportOption.h"
+#include "Asset/UStaticMesh.h"
 #include "Asset/USkeletalMesh.h"
 #include "Asset/USkeleton.h"
 #include "ClothEditing.h"
+#include "PhysicsRuntime/CollisionTypes.h"
+#include "PhysicsRuntime/FBodyInstance.h"
 #include "PhysicsRuntime/FClothingSimulationNv.h"
 #include "PhysicsRuntime/UClothingAssetCommon.h"
 #include "RenderCore/IRendererModule.h"
@@ -34,14 +40,19 @@
 #include "Engine/FWorldContext.h"
 #include "Engine/FSceneViewport.h"
 #include "Engine/AActor.h"
+#include "Engine/APawn.h"
 #include "Engine/AStaticMeshActor.h"
 #include "Engine/ACameraActor.h"
 #include "Engine/ALevelSequenceActor.h"
 #include "Engine/Landscape/ALandscape.h"
+#include "Engine/Component/UBoxComponent.h"
 #include "Engine/Navigation/ANavMeshBoundsVolume.h"
 #include "Engine/Navigation/ARecastNavMesh.h"
 #include "Engine/Navigation/UNavigationSystem.h"
 #include "Engine/Component/UCameraComponent.h"
+#include "Engine/Component/ULuaScriptComponent.h"
+#include "Engine/Component/USpringArmComponent.h"
+#include "Engine/Component/UVehicleMovementComponent4W.h"
 #include "Engine/EPrimitiveType.h"
 #include "Engine/Component/UActorComponent.h"
 #include "Engine/Component/USceneComponent.h"
@@ -50,6 +61,9 @@
 #include "Engine/FWorldSerializer.h"
 #include "Serialization/MemoryArchive.h"
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
 #include <limits>
 #include "CoreUObject/FObjectRegistry.h"
 #include "CoreUObject/FPropertyChangedEvent.h"
@@ -105,7 +119,8 @@ namespace Editor {
      * @brief 편집에 필요한 엔진의 비소유 연결을 구성합니다.
      */
     Editor::FEditorContext::FEditorContext(Engine::UEngine* Engine)
-		: mEngine{Engine} {
+		: mEngine{Engine},
+		  mWorldPartitionCache{std::make_unique<Editor::FWorldPartitionEditorCache>()} {
         RegisterConsoleCommands();
     }
 
@@ -1168,6 +1183,7 @@ namespace Editor {
 
         mScenePath = ScenePath;
         mSavedSceneRevision = mSceneRevision;
+		mWorldPartitionCache->InvalidateBuildStatus();
 
         AddLog("Saved " + Core::FilePath::ToUtf8(ScenePath));
 
@@ -1401,6 +1417,14 @@ namespace Editor {
     const std::filesystem::path& Editor::FEditorContext::GetScenePath() const {
         return mScenePath;
     }
+
+	Uint64 Editor::FEditorContext::GetSceneRevision() const {
+		return mSceneRevision;
+	}
+
+	Editor::FWorldPartitionEditorCache& Editor::FEditorContext::GetWorldPartitionCache() {
+		return *mWorldPartitionCache;
+	}
 
     /**
      * @brief 저장 후 변경되어 저장이 필요한 장면인지 검사합니다.
@@ -2503,5 +2527,364 @@ namespace Editor {
 
         return true;
     }
+
+	Engine::APawn* Editor::FEditorContext::CreateVehicle(const Editor::FVehicleCreateSettings& Settings, Core::FString& Error) {
+		Error.clear();
+		Engine::UWorld* World{GetWorld()};
+		Engine::FProject* Project{GetProject()};
+
+		if (!CanModifyScene() || IsSceneEditActive() || World == nullptr || Project == nullptr || Project->GetAssets() == nullptr) {
+			Error = "Cannot create vehicle in the current editor state.";
+			return nullptr;
+		}
+
+		Asset::FAssetManager* Assets{Project->GetAssets()};
+
+		// 선택한 경로가 FBX면 같은 폴더에 스태틱 메시 에셋으로 자동 임포트한 뒤 로드
+		const std::function<bool(const std::filesystem::path&, Core::FString&, const Asset::UStaticMesh*&)> ResolveStaticMesh =
+			[Assets, &Error](const std::filesystem::path& SourcePath, Core::FString& OutRelativePath, const Asset::UStaticMesh*& OutMesh) -> bool {
+				OutRelativePath.clear();
+				OutMesh = nullptr;
+
+				if (SourcePath.empty()) {
+					Error = "Mesh path is empty.";
+					return false;
+				}
+
+				std::error_code Code{};
+				if (!std::filesystem::is_regular_file(SourcePath, Code)) {
+					Error = "Mesh file does not exist: " + Core::FilePath::ToUtf8(SourcePath);
+					return false;
+				}
+
+				Core::FString Extension{Core::FilePath::ToUtf8(SourcePath.extension())};
+				std::transform(Extension.begin(), Extension.end(), Extension.begin(), [](unsigned char Character) {
+					return static_cast<char>(std::tolower(Character));
+				});
+
+				std::filesystem::path AssetPath{SourcePath};
+
+				if (Extension == ".fbx") {
+					const std::filesystem::path SiblingAsset{SourcePath.parent_path() / (SourcePath.stem().wstring() + L".masset")};
+					Asset::EAssetType SiblingType{};
+					Core::FString TypeError{};
+
+					if (std::filesystem::is_regular_file(SiblingAsset, Code) && Asset::FAssetFile::GetType(SiblingAsset, SiblingType, TypeError) && SiblingType == Asset::EAssetType::Mesh) {
+						AssetPath = SiblingAsset;
+					} else {
+						Asset::FAssetImportOption ImportOption{};
+						ImportOption.mCombineMeshes = true;
+						ImportOption.mImportMesh = true;
+						ImportOption.mImportSkeleton = false;
+						ImportOption.mImportAnimations = false;
+						ImportOption.mImportMaterials = true;
+						ImportOption.mImportTextures = true;
+
+						std::filesystem::path ImportedPath{};
+						if (!Assets->ImportAsset(SourcePath, SourcePath.parent_path(), ImportOption, ImportedPath, Error)) {
+							return false;
+						}
+
+						AssetPath = ImportedPath;
+					}
+				} else if (Extension != ".masset") {
+					Error = "Unsupported mesh file extension: " + Extension;
+					return false;
+				}
+
+				Asset::UStaticMesh* LoadedMesh{Assets->LoadMesh(AssetPath, Error)};
+				if (LoadedMesh == nullptr) {
+					if (Error.empty()) {
+						Error = "Failed to load static mesh: " + Core::FilePath::ToUtf8(AssetPath);
+					}
+					return false;
+				}
+
+				OutRelativePath = Assets->GetRelativePath(AssetPath, Error);
+				if (OutRelativePath.empty()) {
+					if (Error.empty()) {
+						Error = "Selected mesh must be inside the project Content directory.";
+					}
+					return false;
+				}
+
+				OutMesh = LoadedMesh;
+				return true;
+			};
+
+		Core::FString BodyMeshPath{};
+		const Asset::UStaticMesh* BodyMesh{};
+		if (!ResolveStaticMesh(Settings.mBodyMeshSource, BodyMeshPath, BodyMesh)) {
+			AddLog("CreateVehicle failed: " + Error);
+			return nullptr;
+		}
+
+		const std::filesystem::path WheelLeftSource{Settings.mWheelLeftMeshSource};
+		const std::filesystem::path WheelRightSource{Settings.mUseSameWheelMesh || Settings.mWheelRightMeshSource.empty() ? WheelLeftSource : Settings.mWheelRightMeshSource};
+
+		Core::FString WheelLeftPath{};
+		const Asset::UStaticMesh* WheelLeftMesh{};
+		if (!ResolveStaticMesh(WheelLeftSource, WheelLeftPath, WheelLeftMesh)) {
+			AddLog("CreateVehicle failed: " + Error);
+			return nullptr;
+		}
+
+		Core::FString WheelRightPath{};
+		const Asset::UStaticMesh* WheelRightMesh{};
+		if (WheelRightSource == WheelLeftSource) {
+			WheelRightPath = WheelLeftPath;
+			WheelRightMesh = WheelLeftMesh;
+		} else if (!ResolveStaticMesh(WheelRightSource, WheelRightPath, WheelRightMesh)) {
+			AddLog("CreateVehicle failed: " + Error);
+			return nullptr;
+		}
+
+		FVector ChassisBoxExtent{Settings.mChassisBoxExtent};
+		float ChassisBoxCenterZ{Settings.mChassisBoxCenterZ};
+		float WheelRadius{Settings.mWheelRadius};
+		float WheelWidth{Settings.mWheelWidth};
+		float FrontWheelX{Settings.mFrontWheelX};
+		float RearWheelX{Settings.mRearWheelX};
+		float WheelTrackHalfY{Settings.mWheelTrackHalfY};
+		float WheelCenterZ{Settings.mWheelCenterZ};
+		float MaxCompression{Settings.mMaxCompression};
+		float MaxDroop{Settings.mMaxDroop};
+		FVector BodySpan{4.0f, 2.0f, 1.5f};
+
+		if (BodyMesh != nullptr) {
+			const FBox& BodyBounds{BodyMesh->GetBounds()};
+			const FVector MeasuredSpan{BodyBounds.mMaximum - BodyBounds.mMinimum};
+			if (MeasuredSpan.IsFinite() && MeasuredSpan.x > 0.01f && MeasuredSpan.y > 0.01f && MeasuredSpan.z > 0.01f) {
+				BodySpan = MeasuredSpan;
+			}
+		}
+
+		// 자동 맞춤 옵션이 켜져 있으면 임포트된 차체와 바퀴 바운드에서 치수를 자동 추정
+		if (Settings.mAutoFitFromMeshes) {
+			if (WheelLeftMesh != nullptr) {
+				const FBox& WheelBounds{WheelLeftMesh->GetBounds()};
+				const FVector WheelSpan{WheelBounds.mMaximum - WheelBounds.mMinimum};
+				if (WheelSpan.IsFinite() && WheelSpan.z > 0.05f && WheelSpan.y > 0.02f) {
+					WheelRadius = std::max(0.15f, WheelSpan.z * 0.5f);
+					WheelWidth = std::max(0.10f, WheelSpan.y);
+					WheelCenterZ = WheelRadius;
+					MaxCompression = std::clamp(WheelRadius * 0.45f, 0.20f, 0.45f);
+					MaxDroop = std::clamp(WheelRadius * 0.45f, 0.20f, 0.45f);
+				}
+			}
+
+			if (BodyMesh != nullptr) {
+				const FBox& BodyBounds{BodyMesh->GetBounds()};
+				const FVector BodyCenter{(BodyBounds.mMinimum + BodyBounds.mMaximum) * 0.5f};
+				ChassisBoxExtent = FVector{
+					std::max(0.5f, BodySpan.x * 0.44f),
+					std::max(0.4f, BodySpan.y * 0.44f),
+					std::max(0.3f, BodySpan.z * 0.35f)
+				};
+				ChassisBoxCenterZ = std::max(WheelRadius + ChassisBoxExtent.z * 0.5f, BodyCenter.z);
+				FrontWheelX = std::max(0.4f, BodySpan.x * 0.30f);
+				RearWheelX = -FrontWheelX;
+				WheelTrackHalfY = std::max(0.4f, BodySpan.y * 0.45f + WheelWidth * 0.5f);
+			}
+		}
+
+		FSceneEditScope Edit{*this};
+		FOperationScope Scope{&mChangingState};
+
+		Engine::APawn* Pawn{CoreUObject::Cast<Engine::APawn>(World->SpawnActor(Engine::APawn::StaticClass()))};
+		if (Pawn == nullptr) {
+			Error = "Failed to spawn vehicle pawn.";
+			AddLog(Error);
+			return nullptr;
+		}
+
+		if (!Settings.mName.empty()) {
+			Pawn->SetName(Settings.mName);
+		}
+
+		std::unique_ptr<Engine::UBoxComponent> ChassisBoxOwner{CoreUObject::NewObject<Engine::UBoxComponent>()};
+		Engine::UBoxComponent* ChassisBox{ChassisBoxOwner.get()};
+		ChassisBox->SetName("ChassisBox");
+		ChassisBox->SetBoxExtent(ChassisBoxExtent);
+		ChassisBox->SetCollisionPreset(PhysicsRuntime::ECollisionPreset::BlockAll);
+		PhysicsRuntime::FBodyInstance BodyInstance{ChassisBox->GetBodyInstance()};
+		BodyInstance.SetSimulatePhysics(true);
+		BodyInstance.SetMassInKg(Core::FMass::FromBase(std::max(100.0f, Settings.mChassisMassKg)));
+		ChassisBox->SetBodyInstance(BodyInstance);
+
+		if (!Pawn->AddComponent(std::move(ChassisBoxOwner)) || !Pawn->SetRootComponent(ChassisBox)) {
+			World->DestroyActor(CoreUObject::MakeObjectRef(Pawn));
+			Error = "Failed to attach chassis box component.";
+			AddLog(Error);
+			return nullptr;
+		}
+
+		std::unique_ptr<Engine::UStaticMeshComponent> BodyMeshOwner{CoreUObject::NewObject<Engine::UStaticMeshComponent>()};
+		Engine::UStaticMeshComponent* BodyComp{BodyMeshOwner.get()};
+		BodyComp->SetName("BodyMesh");
+		BodyComp->SetCollisionEnabled(false);
+		BodyComp->SetCollisionPreset(PhysicsRuntime::ECollisionPreset::NoCollision);
+		BodyComp->SetTransform(FTransform{FVector{0.0f, 0.0f, -ChassisBoxCenterZ}, FQuat{}, FVector{1.0f, 1.0f, 1.0f}});
+
+		if (!Pawn->AddComponent(std::move(BodyMeshOwner)) || !BodyComp->SetAttachParent(ChassisBox) || !BodyComp->SetMeshPath(BodyMeshPath)) {
+			World->DestroyActor(CoreUObject::MakeObjectRef(Pawn));
+			Error = "Failed to attach body static mesh component.";
+			AddLog(Error);
+			return nullptr;
+		}
+
+		const float WheelLocalZ{WheelCenterZ - ChassisBoxCenterZ};
+		const Core::TStaticArray<FVector, 4> WheelOffsets{
+			FVector{FrontWheelX, -WheelTrackHalfY, WheelLocalZ},
+			FVector{FrontWheelX, WheelTrackHalfY, WheelLocalZ},
+			FVector{RearWheelX, -WheelTrackHalfY, WheelLocalZ},
+			FVector{RearWheelX, WheelTrackHalfY, WheelLocalZ}
+		};
+		const Core::TStaticArray<const char*, 4> WheelNames{"Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"};
+		const Core::TStaticArray<const Core::FString*, 4> WheelPaths{&WheelLeftPath, &WheelRightPath, &WheelLeftPath, &WheelRightPath};
+		Core::TStaticArray<Engine::UStaticMeshComponent*, 4> WheelComponents{};
+
+		for (Index_t Index{}; Index < 4; ++Index) {
+			std::unique_ptr<Engine::UStaticMeshComponent> WheelOwner{CoreUObject::NewObject<Engine::UStaticMeshComponent>()};
+			Engine::UStaticMeshComponent* WheelComp{WheelOwner.get()};
+			WheelComp->SetName(WheelNames[Index]);
+			WheelComp->SetCollisionEnabled(false);
+			WheelComp->SetCollisionPreset(PhysicsRuntime::ECollisionPreset::NoCollision);
+			WheelComp->SetTransform(FTransform{WheelOffsets[Index], FQuat{}, FVector{1.0f, 1.0f, 1.0f}});
+
+			if (!Pawn->AddComponent(std::move(WheelOwner)) || !WheelComp->SetAttachParent(ChassisBox) || !WheelComp->SetMeshPath(*WheelPaths[Index])) {
+				World->DestroyActor(CoreUObject::MakeObjectRef(Pawn));
+				Error = "Failed to attach wheel static mesh component.";
+				AddLog(Error);
+				return nullptr;
+			}
+
+			WheelComponents[Index] = WheelComp;
+		}
+
+		std::unique_ptr<Engine::UVehicleMovementComponent4W> MovementOwner{CoreUObject::NewObject<Engine::UVehicleMovementComponent4W>()};
+		Engine::UVehicleMovementComponent4W* Movement{MovementOwner.get()};
+		Movement->SetName("VehicleMovement");
+
+		Core::TArray<Engine::FVehicleWheelSettings> WheelSettings{};
+		WheelSettings.resize(4);
+
+		for (Index_t Index{}; Index < 4; ++Index) {
+			WheelSettings[Index].mCenterOffset = WheelOffsets[Index];
+			WheelSettings[Index].mRadius = Core::FLength::FromBase(std::max(0.1f, WheelRadius));
+			WheelSettings[Index].mWidth = Core::FLength::FromBase(std::max(0.05f, WheelWidth));
+			WheelSettings[Index].mMass = Core::FMass::FromBase(std::max(5.0f, Settings.mWheelMassKg));
+			WheelSettings[Index].mMaxCompression = Core::FLength::FromBase(std::max(0.05f, MaxCompression));
+			WheelSettings[Index].mMaxDroop = Core::FLength::FromBase(std::max(0.05f, MaxDroop));
+			WheelSettings[Index].mSpringStrength = Core::FSpringStiffness::FromBase(std::max(1000.0f, Settings.mSpringStrength));
+			WheelSettings[Index].mDamperRate = Core::FLinearDampingCoefficient::FromBase(std::max(0.0f, Settings.mDamperRate));
+		}
+
+		if (!Pawn->AddComponent(std::move(MovementOwner)) || !Movement->SetWheelSettings(WheelSettings)) {
+			World->DestroyActor(CoreUObject::MakeObjectRef(Pawn));
+			Error = "Failed to configure four wheel vehicle movement component.";
+			AddLog(Error);
+			return nullptr;
+		}
+
+		for (Uint32 Index{}; Index < 4; ++Index) {
+			Movement->SetWheelMesh(Index, WheelComponents[Index]);
+		}
+
+		// 기본 추적 카메라와 주행 스크립트 자동 생성 및 연결
+		if (Settings.mAttachDriveScriptAndCamera) {
+			std::unique_ptr<Engine::USpringArmComponent> BoomOwner{CoreUObject::NewObject<Engine::USpringArmComponent>()};
+			Engine::USpringArmComponent* Boom{BoomOwner.get()};
+			Boom->SetName("CameraBoom");
+			Boom->SetTargetArmLength(std::max(6.5f, BodySpan.x * 2.0f));
+			Boom->SetTargetOffset(FVector{0.0f, 0.0f, std::max(1.2f, BodySpan.z * 0.55f)});
+			Boom->SetUsePawnControlRotation(false);
+			Boom->SetTransform(FTransform{FVector{}, FQuat{FRotator{-14.0f, 0.0f, 0.0f}}, FVector{1.0f, 1.0f, 1.0f}});
+
+			if (Pawn->AddComponent(std::move(BoomOwner))) {
+				Boom->SetAttachParent(ChassisBox);
+
+				std::unique_ptr<Engine::UCameraComponent> CameraOwner{CoreUObject::NewObject<Engine::UCameraComponent>()};
+				Engine::UCameraComponent* Camera{CameraOwner.get()};
+				Camera->SetName("ChaseCamera");
+
+				if (Pawn->AddComponent(std::move(CameraOwner))) {
+					Camera->SetAttachParent(Boom);
+					Boom->UpdateDesiredArmLocation(0.0f);
+				}
+			}
+
+			const std::filesystem::path ScriptAbsolutePath{Assets->GetContentRoot() / "Scripts" / "VehicleDrive.lua"};
+			std::error_code ScriptCode{};
+
+			if (!std::filesystem::is_regular_file(ScriptAbsolutePath, ScriptCode)) {
+				std::filesystem::create_directories(ScriptAbsolutePath.parent_path(), ScriptCode);
+				std::ofstream ScriptFile{ScriptAbsolutePath, std::ios::binary | std::ios::trunc};
+				if (ScriptFile.is_open()) {
+					ScriptFile
+						<< "local Spawn = nil\n"
+						<< "local Movement = nil\n\n"
+						<< "function BeginPlay()\n"
+						<< "    Movement = assert(Actor:GetComponentByClass(\"UVehicleMovementComponent4W\"))\n"
+						<< "    local WheelFL = Actor:GetComponentByName(\"Wheel_FL\")\n"
+						<< "    local WheelFR = Actor:GetComponentByName(\"Wheel_FR\")\n"
+						<< "    local WheelRL = Actor:GetComponentByName(\"Wheel_RL\")\n"
+						<< "    local WheelRR = Actor:GetComponentByName(\"Wheel_RR\")\n"
+						<< "    if WheelFL then Movement:SetWheelMesh(0, WheelFL) end\n"
+						<< "    if WheelFR then Movement:SetWheelMesh(1, WheelFR) end\n"
+						<< "    if WheelRL then Movement:SetWheelMesh(2, WheelRL) end\n"
+						<< "    if WheelRR then Movement:SetWheelMesh(3, WheelRR) end\n"
+						<< "    Spawn = Actor:GetActorTransform()\n"
+						<< "    World.SetActiveCamera(Actor)\n"
+						<< "    Script:SetTickGroup(TickGroup.PostPhysics)\n"
+						<< "end\n\n"
+						<< "function Tick(DeltaTime)\n"
+						<< "    if Input.WasPressed(Key.R) or Actor.Location.z < -40 then\n"
+						<< "        Actor:SetActorTransform(Spawn)\n"
+						<< "        Movement:ResetDrive()\n"
+						<< "    end\n"
+						<< "    local Throttle = (Input.IsDown(Key.W) and 1 or 0) - (Input.IsDown(Key.S) and 1 or 0)\n"
+						<< "    local Steering = (Input.IsDown(Key.D) and 1 or 0) - (Input.IsDown(Key.A) and 1 or 0)\n"
+						<< "    local Brake = Input.IsDown(Key.Space) and 1 or 0\n"
+						<< "    Movement:SetDriveInput(Brake > 0 and 0 or Throttle, Brake, Steering)\n"
+						<< "end\n";
+				}
+			}
+
+			std::unique_ptr<Engine::ULuaScriptComponent> ScriptOwner{CoreUObject::NewObject<Engine::ULuaScriptComponent>()};
+			Engine::ULuaScriptComponent* ScriptComp{ScriptOwner.get()};
+			ScriptComp->SetName("VehicleDriveScript");
+			ScriptComp->SetScriptPath("Scripts/VehicleDrive.lua");
+			Pawn->AddComponent(std::move(ScriptOwner));
+		}
+
+		FTransform Placement{mPlacementProvider ? mPlacementProvider() : FTransform{}};
+		Placement.mLocation.z += ChassisBoxCenterZ + 0.1f;
+
+		if (!ApplySpawnPlacement(Pawn, Placement)) {
+			Error = "Failed to place created vehicle pawn.";
+			AddLog(Error);
+			return nullptr;
+		}
+
+		CompleteActorSpawn(Pawn, "Created vehicle ");
+		return Pawn;
+	}
+
+	void Editor::FEditorContext::RequestNewVehicleModal(const std::filesystem::path& PreferredDirectory) {
+		mNewVehicleModalRequested = true;
+		mNewVehiclePreferredDirectory = PreferredDirectory;
+	}
+
+	bool Editor::FEditorContext::ConsumeNewVehicleModalRequest(std::filesystem::path& OutPreferredDirectory) {
+		if (!mNewVehicleModalRequested) {
+			return false;
+		}
+
+		mNewVehicleModalRequested = false;
+		OutPreferredDirectory = mNewVehiclePreferredDirectory;
+		mNewVehiclePreferredDirectory.clear();
+		return true;
+	}
 
 }

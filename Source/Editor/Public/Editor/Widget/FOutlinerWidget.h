@@ -7,8 +7,10 @@
 #pragma once
 
 #include "Core/ReflectionMacros.h"
+#include "Editor/FEditorContext.h"
 #include "Editor/Widget/FEditorContextWidget.h"
 #include "Core/Types.h"
+#include <filesystem>
 
 namespace Editor {
 
@@ -36,11 +38,30 @@ namespace Editor {
          */
         void DrawContent(float DeltaTime) override;
 
+		// 프로젝트 콘텐츠 폴더에서 차량용 FBX 및 스태틱 메시 후보를 수집
+		void RefreshVehicleMeshCandidates();
+
+		// 차량 생성 모달 팝업을 그리고 입력값으로 차량 폰을 생성
+		void DrawNewVehicleModal();
+
     private:
+		struct FVehicleMeshCandidate {
+			Core::FString mLabel{};
+			std::filesystem::path mFullPath{};
+		};
+
         /**
          * @brief 액터의 이름과 타입을 거르는 검색어 버퍼입니다.
          */
         Core::TStaticArray<char, 128> mSearch{};
+		bool mOpenNewVehicleModal{};
+		Core::TStaticArray<char, 128> mVehicleName{"MonsterTruck"};
+		Editor::FVehicleCreateSettings mVehicleSettings{};
+		Core::TArray<FVehicleMeshCandidate> mVehicleMeshCandidates{};
+		Int32 mSelectedBodyMesh{-1};
+		Int32 mSelectedWheelLeftMesh{-1};
+		Int32 mSelectedWheelRightMesh{-1};
+		Core::FString mVehicleModalError{};
     };
 
 }

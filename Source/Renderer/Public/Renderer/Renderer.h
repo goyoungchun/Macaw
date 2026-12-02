@@ -512,6 +512,7 @@ namespace Renderer {
          * @brief 머티리얼 텍스처용 반복 샘플러입니다.
          */
         Microsoft::WRL::ComPtr<ID3D11SamplerState> mMaterialSampler{};
+        Microsoft::WRL::ComPtr<ID3D11SamplerState> mMaterialClampSampler{};
 
         /**
          * @brief 셰이더와 양면 정책별 파이프라인 캐시입니다.
@@ -620,6 +621,16 @@ namespace Renderer {
 
         static_assert(sizeof(FLandscapeLodConstants) == 32);
         RenderCore::TConstantBuffer<FLandscapeLodConstants> mLandscapeLodBuffer{};
+
+        struct alignas(16) FLandscapeWeightmapConstants {
+            Core::TStaticArray<Uint32, 4> mChannelsByMaterialLayer{};
+            Core::TStaticArray<float, 2> mInverseWeightmapSize{};
+            Uint32 mEnabled{};
+            Uint32 mPadding{};
+            Core::TStaticArray<float, 4> mLayerTilesPerMeter{};
+        };
+        static_assert(sizeof(FLandscapeWeightmapConstants) == 48);
+        RenderCore::TConstantBuffer<FLandscapeWeightmapConstants> mLandscapeWeightmapBuffer{};
 
         /**
          * @brief 화면 크기와 역수를 전달하는 선분 상수 버퍼입니다.

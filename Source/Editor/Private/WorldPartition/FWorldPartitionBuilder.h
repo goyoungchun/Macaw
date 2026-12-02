@@ -6,6 +6,7 @@
 #include "Engine/WorldPartition/FWorldPartitionTypes.h"
 
 #include <filesystem>
+#include <chrono>
 
 namespace Engine {
 	class AActor;
@@ -46,6 +47,46 @@ namespace Editor {
 
 		// 임시 디렉터리에서 영속 씬, 셀 파일, Manifest를 생성·검증한 뒤 안전하게 교체
 		static bool BuildPartition(const Engine::FWorldContext& EditorContext, const std::filesystem::path& SourceScenePath, const Engine::FWorldPartitionSettings& Settings, Editor::FWorldPartitionBuildReport& OutReport);
+	};
+
+	// 두 편집 패널이 빌드 상태와 격자 분석 결과를 공유합니다.
+	class FWorldPartitionEditorCache {
+	public:
+		struct FBuildSnapshot {
+			Engine::EWorldPartitionBuildStatus mStatus{};
+			Engine::FWorldPartitionManifest mManifest{};
+		};
+
+		struct FGridSnapshot {
+			Core::TArray<Engine::FWorldPartitionActorDesc> mDescriptors{};
+			Engine::FWorldPartitionGrid mGrid{};
+			Core::TArray<Core::FString> mWarnings{};
+		};
+
+		const FBuildSnapshot& GetBuildSnapshot(const FEditorContext& Context);
+		const FGridSnapshot& GetGridSnapshot(const FEditorContext& Context);
+		void InvalidateBuildStatus();
+
+	private:
+		void RefreshFileStamp(const std::filesystem::path& ScenePath);
+
+		FBuildSnapshot mBuild{};
+		FGridSnapshot mGrid{};
+		const Engine::UWorld* mBuildWorld{};
+		const Engine::UWorld* mGridWorld{};
+		std::filesystem::path mBuildPath{};
+		Uint64 mBuildRevision{};
+		Uint64 mGridRevision{};
+		Engine::FWorldPartitionSettings mBuildSettings{};
+		Engine::FWorldPartitionSettings mGridSettings{};
+		bool mBuildValid{};
+		bool mGridValid{};
+		bool mBuildUnsavedEdits{};
+		std::chrono::steady_clock::time_point mLastFileCheck{};
+		std::filesystem::file_time_type mSceneWriteTime{};
+		std::filesystem::file_time_type mManifestWriteTime{};
+		std::filesystem::file_time_type mGeneratedWriteTime{};
+		std::filesystem::file_time_type mCellsWriteTime{};
 	};
 
 }
