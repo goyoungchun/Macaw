@@ -102,6 +102,41 @@ namespace Engine {
         if (auto* Subsystem{ GetWorld() != nullptr ? GetWorld()->GetSubsystem<Engine::ULandscapeSubsystem>() : nullptr }; Subsystem != nullptr) {
             Subsystem->RegisterLandscapeProxy(*this);
         }
+
+        const auto* Landscape{mLandscapeActorRef.Get()};
+        const auto* Root{GetRootComponent()};
+        if (GetWorld() == nullptr || Landscape == nullptr || Landscape->IsPendingDestroy() || Root == nullptr || Root->GetAttachParent() != nullptr ||
+            (Landscape->GetWorld() != nullptr && Landscape->GetWorld() != GetWorld())) {
+            return;
+        }
+
+        const auto* LandscapeRoot{Landscape->GetRootComponent()};
+        if (LandscapeRoot == nullptr) {
+            return;
+        }
+
+        for (const auto* Parent{LandscapeRoot->GetAttachParent()}; Parent != nullptr;) {
+            const auto* Owner{Parent->GetOwner()};
+            if (Owner == this) {
+                return;
+            }
+            const auto* OwnerRoot{Owner != nullptr ? Owner->GetRootComponent() : nullptr};
+            Parent = OwnerRoot != nullptr ? OwnerRoot->GetAttachParent() : nullptr;
+        }
+
+        // 저장된 원점을 루트 지형 격자에 맞추면 부착된 렌더 타일과 충돌 타일도 함께 이동합니다.
+        for (const auto& TileRef : mLandscapeComponents) {
+            if (const auto* Tile{TileRef.Get()}; Tile != nullptr && Tile->mQuadsPerSide != 0) {
+                const float TileSize{Engine::LandscapeQuadSize.GetBase() * Tile->mQuadsPerSide};
+                FTransform Transform{GetActorTransform()};
+                const FVector Origin{LandscapeRoot->GetTransform().TransformPosition({TileSize * mRegionStartX, TileSize * mRegionStartY, 0.0f})};
+                if (!Transform.mLocation.Equals(Origin, 0.0f)) {
+                    Transform.mLocation = Origin;
+                    SetActorTransform(Transform);
+                }
+                break;
+            }
+        }
     }
 
     bool ALandscapeStreamingProxy::SetRegionStart(Int32 X, Int32 Y) {
